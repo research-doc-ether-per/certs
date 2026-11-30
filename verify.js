@@ -18,7 +18,9 @@
 ・groupId：グループID
 ・credentialTypes：証明書タイプ一覧
 ・vpDefinitions：VP定義情報
-・targets：提示対象者一覧
+・targets：提示対象組織Wallet DID一覧
+
+認証情報から発行者のユーザID（userId）を取得する。
 
 —————————————————
 
@@ -54,7 +56,7 @@ Cloud Wallet DBへの登録処理を開始する。
 
 —————————————————
 
-Cloud Wallet DBのPresentation Request URLテーブル（presentation_request_url）に情報を登録する。
+Cloud Wallet DBの組織Presentation Request URLテーブル（org_presentation_request_url）に情報を登録する。
 
 ■登録情報
 ・id：新規生成したUUID
@@ -67,6 +69,7 @@ Cloud Wallet DBのPresentation Request URLテーブル（presentation_request_ur
 ・state：NULL（デフォルト値）
 ・type：NULL（デフォルト値）
 ・format：NULL（デフォルト値）
+・issued_by_user_id：発行者のユーザID（userId）
 ・create_date：現在日時（デフォルト値）
 ・update_date：現在日時（デフォルト値）
 
@@ -75,12 +78,12 @@ Cloud Wallet DBのPresentation Request URLテーブル（presentation_request_ur
 
 —————————————————
 
-リクエストパラメータのtargetsに指定されたユーザごとに、Cloud Wallet DBのPresentation Request URL対象者情報テーブル（presentation_request_url_user）に情報を登録する。
+リクエストパラメータのtargetsに指定された組織Wallet DIDごとに、Cloud Wallet DBの組織Presentation Request URL対象者情報テーブル（org_presentation_request_url_user）に情報を登録する。
 
 ■登録情報
-・request_id：Presentation Request URLテーブルに登録したid
+・request_id：組織Presentation Request URLテーブルに登録したid
 ・group_id：リクエストパラメータのgroupId
-・user_id：targetsに指定されたユーザID
+・org_wallet_did：targetsに指定された組織Wallet DID
 ・create_date：現在日時（デフォルト値）
 ・update_date：現在日時（デフォルト値）
 
@@ -108,10 +111,6 @@ Cloud Wallet DBへの登録処理が正常に終了した場合、コミット�
 
 
 
-
-
-
-
 リクエストパラメータのチェックを実施する。
 
 ■チェック内容
@@ -126,8 +125,7 @@ Cloud Wallet DBへの登録処理が正常に終了した場合、コミット�
 
 ・groupId：グループID
 ・id：リクエストID
-
-認証情報からユーザ名（userName）を取得する。
+・walletDid：組織Wallet DID
 
 —————————————————
 
@@ -144,29 +142,29 @@ Cloud Wallet DBのVerifier管理テーブル（verifier）から、指定され�
 
 —————————————————
 
-Cloud Wallet DBから、指定されたリクエストIDおよびユーザ名に対応するPresentation Request URL情報を取得する。
+Cloud Wallet DBから、指定されたリクエストIDおよび組織Wallet DIDに対応する組織Presentation Request URL情報を取得する。
 
 ■検索対象テーブル
-・Presentation Request URLテーブル（presentation_request_url）
+・組織Presentation Request URLテーブル（org_presentation_request_url）
 ・Verifier管理テーブル（verifier）
-・Presentation Request URL対象者情報テーブル（presentation_request_url_user）
+・組織Presentation Request URL対象者情報テーブル（org_presentation_request_url_user）
 
 ■結合条件
-・presentation_request_url.group_id = verifier.group_id（INNER JOIN）
-・presentation_request_url.id = presentation_request_url_user.request_id（INNER JOIN）
+・org_presentation_request_url.group_id = verifier.group_id（INNER JOIN）
+・org_presentation_request_url.id = org_presentation_request_url_user.request_id（INNER JOIN）
 
 ■検索条件
-・presentation_request_url.group_id：リクエストパラメータのgroupId
-・presentation_request_url.presentation_request_url：NULL
-・presentation_request_url.id：リクエストパラメータのid
-・presentation_request_url_user.user_id：認証情報から取得したuserName
+・org_presentation_request_url.group_id：リクエストパラメータのgroupId
+・org_presentation_request_url.presentation_request_url：NULL
+・org_presentation_request_url.id：リクエストパラメータのid
+・org_presentation_request_url_user.org_wallet_did：リクエストパラメータのwalletDid
 
 ■取得情報
-・presentation_request_url：全カラム
+・org_presentation_request_url：全カラム
 ・verifier.name：Verifier名
-・presentation_request_url_user.user_id：ユーザID
+・org_presentation_request_url_user.org_wallet_did：組織Wallet DID
 
-該当するPresentation Request URL情報が取得できなかった場合、InvalidParamsErrorを返却する。
+該当する組織Presentation Request URL情報が取得できなかった場合、InvalidParamsErrorを返却する。
 
 ■エラー情報
 ・code：InvalidParamsError
@@ -174,7 +172,7 @@ Cloud Wallet DBから、指定されたリクエストIDおよびユーザ名に
 
 —————————————————
 
-取得したPresentation Request URL情報の先頭データから、VP情報（vp_info）を取得する。
+取得した組織Presentation Request URL情報の先頭データから、VP情報（vp_info）を取得する。
 
 VP情報（JSON文字列）をJSONオブジェクトに変換し、Verification Session作成用リクエストデータとして使用する。
 
@@ -197,7 +195,7 @@ sessionIdまたはbootstrapAuthorizationRequestUrlが取得できなかった場
 
 —————————————————
 
-Cloud Wallet DBのPresentation Request URLテーブル（presentation_request_url）を更新する。
+Cloud Wallet DBの組織Presentation Request URLテーブル（org_presentation_request_url）を更新する。
 
 ■更新条件
 ・id：リクエストパラメータのid
@@ -216,3 +214,6 @@ Cloud Wallet DBのPresentation Request URLテーブル（presentation_request_ur
 ・requestId：リクエストパラメータのid
 
 ※処理中に上記記載以外のエラーが発生した場合、InternalServerErrorを返却する。
+
+
+
