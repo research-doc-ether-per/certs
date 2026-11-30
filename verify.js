@@ -1,4 +1,3 @@
-walt.id Verifier2 APIを呼び出し
-
-■エンドポイント
-POST /verification-session/create
+-- * Presentation Request URLテーブルのカラム追加
+ALTER TABLE presentation_request_url
+    ADD COLUMN IF NOT EXISTS credential_types JSONB DEFAULT NULL;
