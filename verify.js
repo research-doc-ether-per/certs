@@ -32,3 +32,14 @@ No.,物理名,論理名,データ型,Primary,Not Null,デフォルト,ユニー�
 レコード登録時以降は更新不要"
 12,update_date,更新日時,timestamp with time zone,,,CURRENT_TIMESTAMP,,,"最終更新日時
 レコード更新の都度更新"
+
+
+vp_definition_name VARCHAR(256) DEFAULT NULL,
+
+ALTER TABLE presentation_request_url
+    ADD COLUMN IF NOT EXISTS vp_definition_name VARCHAR(256) DEFAULT NULL;
+
+ALTER TABLE org_presentation_request_url
+    ADD COLUMN IF NOT EXISTS vp_definition_name VARCHAR(256) DEFAULT NULL;
+
+
