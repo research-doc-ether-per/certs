@@ -3,102 +3,183 @@
 const log4js = require('log4js')
 const {
   setLogger,
-  runJsonMigration
+  runJsonMigration,
 } = require('./services/json_migration_service')
-
+const issuer2Service = require('./services/waltid/issuer2-service')
 let log4jsConfig = require('../config/log4js.json')
 
 // ==================================================
 // Logger
 // ==================================================
 
-const fileName = 'migrate_vp_info'
+const fileName = 'migrate_vc_info'
 log4jsConfig.appenders.file.filename = `../logs/${fileName}.log`
 log4js.configure(log4jsConfig)
 const logger = log4js.getLogger(fileName)
 
 setLogger(logger)
+issuer2Service.setLogger(logger)
+
+// 証明書フォーマット（walt.id v0.15.1）
+const FORMAT_TYPES = {
+  VC_SD_JWT: 'vc+sd-jwt',
+  VC_JWT: 'jwt_vc_json',
+}
+
+// 認可方式（walt.id v0.15.1）
+const AUTH_METHOD_TYPES = {
+  // 事前認可コード
+  PRE_AUTHORIZED: 'PRE_AUTHORIZED',
+  // 認可コード
+  PWD: 'PWD',
+}
 
 /**
- * vp_infoの変換処理。
+ * Cloud Walletの認可方式をwalt.id形式に変換する。
+ *
+ * @param {string} authenticationMethod 認可方式
+ * @returns {string} 変換後の認可方式
+ */
+const convertToWaltidAuthMethod = (authenticationMethod) => {
+  switch (authenticationMethod?.toUpperCase()) {
+    case AUTH_METHOD_TYPES.PRE_AUTHORIZED:
+      return issuer2Service.AUTH_METHOD.PRE_AUTHORIZED
+
+    case AUTH_METHOD_TYPES.PWD:
+      return issuer2Service.AUTH_METHOD.AUTHORIZATION_CODE
+
+    default:
+      throw new Error('Unsupported authentication method.')
+  }
+}
+
+/**
+ * vc_infoの変換処理。
  *
  * @param {Object} value 変換対象のJSONデータ
  * @param {Object} context 移行対象情報
- * @param {Object[]} context.referenceRows VP定義一覧
  * @param {Object} row DBから取得したレコード情報
- * @returns {Promise<Object|null>} 更新対象データ
+ * @returns {Promise<Object>} 変換後のJSONデータ
  */
 const transform = async (value, context, row) => {
   logger.debug('*** transform start ***')
 
   try {
-    logger.debug('target : ', {
-      table: context.table,
-      column: context.column,
-      primaryKey: context.primaryKey
-    })
-
+    logger.debug('target : ', context)
     logger.debug('value : ', JSON.stringify(value, null, 2))
-    logger.debug('row : ', JSON.stringify(row, null, 2))
 
-    // 提示リクエストURLが発行済みの場合はスキップする
-    if (row.presentation_request_url !== null) {
-      return null
+    // Credential Offer URLが発行済みの場合はスキップする。
+    if (row.credential_offer_url !== null) {
+      logger.debug(
+        'Credential Offer URL already exists. Skip migration.'
+      )
+      return value
     }
 
-    // VP定義一覧を取得する
-    const vpDefinitions = context.referenceRows ?? []
+    // 既に変換済みのデータは処理しない。
+    if (!value?.credentialConfigurationId) {
+      logger.debug(
+        'Credential Configuration ID is missing. Skip migration.'
+      )
+      return value
+    }
 
-    // グループID及び証明書種別に一致するVP定義を取得する
-    let matchedDefinitions = vpDefinitions.filter(
-      (definition) =>
-        definition.group_id === row.group_id &&
-        definition.id === row.type
+    let credentialConfigurationId =
+      value.credentialConfigurationId
+
+    // 変換前の証明書フォーマットを確認する。
+    const isSdJwt = credentialConfigurationId.endsWith(
+      `_${FORMAT_TYPES.VC_SD_JWT}`
     )
 
-    // 対応するVP定義が存在しない場合は共通VP定義を取得する
-    if (!matchedDefinitions.length) {
-      matchedDefinitions = vpDefinitions.filter(
-        (definition) =>
-          definition.group_id === 'all' &&
-          definition.id === row.type
+    // SD-JWTの証明書フォーマットを変換する。
+    if (isSdJwt) {
+      credentialConfigurationId =
+        credentialConfigurationId.replace(
+          `_${FORMAT_TYPES.VC_SD_JWT}`,
+          `_${issuer2Service.CREDENTIAL_FORMAT.SD_JWT_VC}`
+        )
+    }
+
+    // Credential Profileを取得する。
+    const profile =
+      await issuer2Service.getCredentialProfileByConfigurationId(
+        credentialConfigurationId
       )
+
+    logger.debug(
+      'profile : ',
+      JSON.stringify(profile, null, 2)
+    )
+
+    if (!profile) {
+      throw new Error('Credential Profile not found.')
     }
 
-    // 対応するVP定義が存在しない場合はスキップする
-    if (!matchedDefinitions.length) {
-      logger.warn(
-        `VP definition not found: group_id=${row.group_id}, type=${row.type}`
-      )
-      return null
-    }
+    // マッピング情報を取得する。
+    const mapping = { ...profile.mapping }
 
-    // 複数のVP定義が存在する場合はエラーとする
-    if (matchedDefinitions.length > 1) {
-      throw new Error(
-        `Multiple VP definitions found: group_id=${row.group_id}, type=${row.type}`
-      )
-    }
+    // 発行日時及び有効期限のマッピング情報を削除する。
+    delete mapping.issuanceDate
+    delete mapping.expirationDate
 
-    const vpDefinition = matchedDefinitions[0]
-
-    // VP情報を生成する
-    const vpInfo = {
-      credential_types: vpDefinition.credential_types,
-      vc_policies: vpDefinition.vc_policies,
-      vp_policies: vpDefinition.vp_policies,
-      specific_vc_policies: vpDefinition.specific_vc_policies,
-      dcql: vpDefinition.dcql
-    }
-
-    // 更新対象データを生成する
+    // VC情報を生成する。
     const result = {
-      vp_info: vpInfo,
-      credential_types: vpDefinition.credential_types,
-      vp_definition_name: vpDefinition.name
+      profileId: profile.profileId,
+
+      authMethod: convertToWaltidAuthMethod(
+        value.authenticationMethod
+      ),
+
+      valueMode:
+        issuer2Service.CREDENTIAL_OFFER_VALUE_MODES.BY_REFERENCE,
+
+      mapping,
+
+      credentialData: {
+        issuer: profile.credentialData.issuer,
+
+        ...(value.credentialData.type
+          ? { type: value.credentialData.type }
+          : {}),
+
+        ...(value.credentialData['@context']
+          ? { '@context': value.credentialData['@context'] }
+          : {}),
+
+        credentialSubject: {
+          id: profile.credentialData.id,
+          ...value.credentialData.credentialSubject,
+        },
+
+        ...(value.credentialData.issuanceDate
+          ? {
+              issuanceDate:
+                value.credentialData.issuanceDate,
+            }
+          : {}),
+
+        ...(value.credentialData.expirationDate
+          ? {
+              expirationDate:
+                value.credentialData.expirationDate,
+            }
+          : {}),
+      },
+
+      ...(isSdJwt
+        ? {
+            selectiveDisclosure:
+              value.selectiveDisclosure,
+          }
+        : {}),
     }
 
-    logger.debug('result : ', JSON.stringify(result, null, 2))
+    logger.debug(
+      'result : ',
+      JSON.stringify(result, null, 2)
+    )
+
     return result
   } catch (error) {
     logger.error('error.message: ', error.message)
@@ -109,42 +190,7 @@ const transform = async (value, context, row) => {
   }
 }
 
-runJsonMigration('vp_info', transform).catch((error) => {
+runJsonMigration('vc_info', transform).catch((error) => {
   logger.error('MIGRATION FAILED:', error.message)
   process.exitCode = 1
 })
-
-
-
-"vc_info": {
-  "tables": [
-    { "name": "add_cert", "column": "vc_info" },
-    { "name": "org_add_cert", "column": "vc_info" }
-  ],
-  "whereNull": [
-    "credential_offer_url"
-  ]
-},
-"vp_info": {
-  "tables": [
-    {
-      "name": "presentation_request_url",
-      "column": "vp_info"
-    },
-    {
-      "name": "org_presentation_request_url",
-      "column": "vp_info"
-    }
-  ],
-  "reference": {
-    "name": "vp_definitions"
-  },
-  "updateColumns": [
-    "vp_info",
-    "credential_types",
-    "vp_definition_name"
-  ],
-  "whereNull": [
-    "presentation_request_url"
-  ]
-},
