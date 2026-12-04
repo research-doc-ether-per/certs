@@ -17,6 +17,9 @@
 
 組織ユーザの場合、walt.id Wallet2 APIを呼び出し、ウォレット情報を取得する。
 
+■エンドポイント
+GET /wallet/{walletId}
+
 ■リクエスト情報
 ・ウォレットID：取得したwalt.id ウォレットID
 
@@ -49,9 +52,7 @@
 
 —————————————————
 
-リクエストパラメータの指定内容及びユーザ種別に応じて、Cloud Wallet DBからPresentation Request情報を取得する。
-
-【個人ユーザの場合】
+個人ユーザの場合、リクエストパラメータの指定内容に応じて、Cloud Wallet DBからPresentation Request情報を取得する。
 
 ＜Presentation Request URL（url）が指定されている場合＞
 
@@ -92,7 +93,9 @@
 ・verifier.name
 ・presentation_request_url_user.user_id
 
-【組織ユーザの場合】
+—————————————————
+
+組織ユーザの場合、リクエストパラメータの指定内容に応じて、Cloud Wallet DBからPresentation Request情報を取得する。
 
 ＜Presentation Request URL（url）が指定されている場合＞
 
@@ -133,6 +136,8 @@
 ・verifier.name
 ・org_presentation_request_url_user.org_wallet_did
 
+—————————————————
+
 該当するPresentation Request情報が存在しない場合、エラーを返却する。
 
 ■エラー情報
@@ -141,48 +146,55 @@
 
 —————————————————
 
-取得したPresentation Request情報にPresentation Request URLが設定されていない場合、Verifier APIを呼び出し、Presentation Request URLを発行する。
-
-wallet-api用のPAT（Access Token）を取得する。
+取得したPresentation Request情報にPresentation Request URLが設定されていない場合、wallet-api用のPAT（Access Token）を取得する。
 
 取得したPresentation Request情報のグループID（group_id）に対応するVerifierの設定情報を取得する。
-
-【個人ユーザの場合】
-
-■呼び出しAPI
-・Presentation Request URL発行API（ID指定）
-
-■リクエスト情報
-・HTTPメソッド：POST
-・認証情報：取得したAccess Token
-・groupId：取得したグループID
-・id：取得したPresentation Request ID
-・userName：認証情報から取得したユーザ名
-
-【組織ユーザの場合】
-
-■呼び出しAPI
-・組織用Presentation Request URL発行API（ID指定）
-
-■リクエスト情報
-・HTTPメソッド：POST
-・認証情報：取得したAccess Token
-・groupId：取得したグループID
-・id：取得したPresentation Request ID
-・walletDid：組織ウォレットのデフォルトDID
 
 Verifier APIの設定情報が存在しない場合、エラーを返却する。
 
 ■エラー情報
 ・エラーコード：InternalServerError
 
+—————————————————
+
+Presentation Request URLが設定されていない、かつ個人ユーザの場合、Cloud Verifier APIを呼び出し、Presentation Request IDを指定して個人ユーザ用のPresentation Request URLを発行する。
+
+■エンドポイント
+POST （設定項目：issuePresentationRequestURLById）
+
+■リクエスト情報
+・認証情報：取得したAccess Token
+・groupId：取得したグループID
+・id：取得したPresentation Request ID
+・userName：認証情報から取得したユーザ名
+
+■取得情報
+・Presentation Request URL（url）
+
+—————————————————
+
+Presentation Request URLが設定されていない、かつ組織ユーザの場合、Cloud Verifier APIを呼び出し、Presentation Request IDを指定して組織ユーザ用のPresentation Request URLを発行する。
+
+■エンドポイント
+POST （設定項目：issueOrgPresentationRequestURLById）
+
+■リクエスト情報
+・認証情報：取得したAccess Token
+・groupId：取得したグループID
+・id：取得したPresentation Request ID
+・walletDid：組織ウォレットのデフォルトDID
+
+■取得情報
+・Presentation Request URL（url）
+
+—————————————————
+
+Presentation Request URLを発行した場合、発行結果を確認する。
+
 APIのレスポンスステータスが201以外の場合、又はPresentation Request URLが取得できない場合、エラーを返却する。
 
 ■エラー情報
 ・エラーコード：InternalServerError
-
-■取得情報
-・Presentation Request URL（url）
 
 発行されたPresentation Request URLからSession IDを取得する。
 
@@ -198,6 +210,10 @@ Presentation Request URLからVerifierのエンドポイントを取得する。
 
 取得したPresentation Request情報にPresentation Request URLが設定されている場合、walt.id Verifier2 APIを呼び出し、Presentation Requestの有効性を確認する。
 
+■エンドポイント
+GET /verification-session/{sessionId}/info
+（validatePresentationRequestの内部実装要確認）
+
 ■リクエスト情報
 ・Session ID：取得したSession ID
 ・Verifierエンドポイント：取得したVerifierのエンドポイント
@@ -208,6 +224,9 @@ Presentation Requestが無効の場合、エラーを返却する。
 
 walt.id Verifier2 APIを呼び出し、Authorization Requestを確認する。
 
+■エンドポイント
+GET /verification-session/{sessionId}/request
+
 ■リクエスト情報
 ・Session ID：取得したSession ID
 ・Verifierエンドポイント：取得したVerifierのエンドポイント
@@ -215,6 +234,9 @@ walt.id Verifier2 APIを呼び出し、Authorization Requestを確認する。
 —————————————————
 
 walt.id Wallet2 APIを呼び出し、Presentation Requestを解析する。
+
+■エンドポイント
+POST /wallet/{walletId}/credentials/present/resolve-request
 
 ■リクエスト情報
 ・ウォレットID：取得したwalt.id ウォレットID
@@ -228,6 +250,9 @@ DCQL Queryが存在しない場合、エラーを返却する。
 —————————————————
 
 walt.id Wallet2 APIを呼び出し、DCQL Queryの条件に一致するCredentialを検索する。
+
+■エンドポイント
+POST /wallet/{walletId}/credentials/present/match-credentials-from-store
 
 ■リクエスト情報
 ・ウォレットID：取得したwalt.id ウォレットID
@@ -256,6 +281,9 @@ DCQL Queryのcredentialsから、Query IDに一致するCredential Queryを取�
 
 対象のCredential IDごとに、walt.id Wallet2 APIを呼び出し、Credential詳細情報を取得する。
 
+■エンドポイント
+GET /wallet/{walletId}/credentials/{credentialId}
+
 ■リクエスト情報
 ・ウォレットID：取得したwalt.id ウォレットID
 ・Credential ID：対象のCredential ID
@@ -277,6 +305,8 @@ Credentialのフォーマットに応じて、Credential Definition Type又はVC
 ・queryId：対象のQuery ID
 ・credentialId：対象のCredential ID
 
+—————————————————
+
 提示対象Credential詳細情報一覧（selectCredentialDetails）に以下の情報を追加する。
 
 ・credentialId：対象のCredential ID
@@ -288,7 +318,7 @@ Credentialのフォーマットに応じて、Credential Definition Type又はVC
 
 —————————————————
 
-CredentialのフォーマットがSD-JWT（dc+sd-jwt）の場合、Credential Queryに基づき、選択開示情報を生成する。
+CredentialのフォーマットがSD-JWT（dc+sd-jwt）の場合、Credential Queryに基づき、選択開示対象項目を取得する。
 
 Credential Queryのclaimsに定義されている項目ごとに、以下の処理を行う。
 
@@ -297,7 +327,9 @@ Credential Queryのclaimsに定義されている項目ごとに、以下の処�
 ・対象項目が存在しない場合、処理対象外とする。
 ・valuesが配列として指定されている場合、取得した値がvaluesのいずれの値とも一致しない場合は処理対象外とする。
 
-対象項目が必須開示項目であるかどうかを判定する。
+—————————————————
+
+SD-JWTの選択開示対象項目について、必須開示項目であるかどうかを判定する。
 
 ＜claim_setsが指定されていない場合、又は空配列の場合＞
 
@@ -319,7 +351,9 @@ Credentialデータが満たすことのできるClaim Setを取得する。
 
 それ以外の場合、任意開示項目とする。
 
-選択開示情報一覧（selectedDisclosureOptions）に以下の情報を追加する。
+—————————————————
+
+SD-JWTの選択開示情報一覧（selectedDisclosureOptions）に以下の情報を追加する。
 
 ・queryId：対象のQuery ID
 ・credentialId：対象のCredential ID
@@ -337,14 +371,6 @@ Credentialデータが満たすことのできるClaim Setを取得する。
 ・groupId：グループID（存在しない場合はnull）
 ・requestUrl：Presentation Request URL
 ・orgWalletDidInfo：組織ウォレットのDID情報（組織ユーザの場合のみ設定）
-
-
-
-
-
-
-
-
 
 
 
@@ -409,8 +435,11 @@ VP Token生成用の選択開示情報一覧に以下の情報を設定する。
 
 walt.id Wallet2 APIを呼び出し、VP Tokenを生成する。
 
+■エンドポイント
+POST /wallet/{walletId}/credentials/present/build-vp-token
+
 ■リクエスト情報
-・ウォレットID：取得したwalt.id ウォレットID
+・walletId：取得したwalt.id ウォレットID
 ・requestUrl：リクエストパラメータのrequestUrl
 ・selectedCredentialOptions：リクエストパラメータのselectedCredentialOptions
 ・selectedDisclosureOptions：生成したVP Token生成用の選択開示情報一覧
@@ -436,8 +465,11 @@ ID Tokenが生成されていない場合、idTokenは設定しない。
 
 walt.id Wallet2 APIを呼び出し、Presentation Responseを送信する。
 
+■エンドポイント
+POST /wallet/{walletId}/credentials/present/send-response
+
 ■リクエスト情報
-・ウォレットID：取得したwalt.id ウォレットID
+・walletId：取得したwalt.id ウォレットID
 ・requestUrl：リクエストパラメータのrequestUrl
 ・vpToken：生成されたVP Token
 ・idToken：生成されたID Token（存在する場合のみ設定）
