@@ -19,10 +19,7 @@ const parsePresentationJson = (data) => {
  * @param {string} sessionId Verification Session ID
  * @returns {Promise<string>} 提示フロー
  */
-const getPresentationRequestFlow = async (
-  groupId,
-  sessionId
-) => {
+const getPresentationRequestFlow = async (groupId, sessionId) => {
   const sql = `
     SELECT
       flow
@@ -39,12 +36,8 @@ const getPresentationRequestFlow = async (
 
   // 対象のPresentation Requestが存在するか確認する
   if (rows.length === 0) {
-    const error = new Error(
-      "Presentation Request not found."
-    );
-
-    error.code = "PRESENTATION_REQUEST_NOT_FOUND";
-
+    const error = new Error("Presentation Request not found.");
+    error.code = "ResourceNotFoundError";
     throw error;
   }
 
@@ -76,13 +69,12 @@ const getVerifiablePresentationInfo = async (params) => {
       break;
 
     default:
-      throw new Error(
-        "Invalid Presentation Request flow."
-      );
+      throw new Error("Invalid Presentation Request flow.");
   }
 
   // VP詳細情報を取得する
-  // グループ固有のVP定義を優先し、存在しない場合のみ共通のVP定義を取得する
+  // テンプレート名が一致するVP定義のうち、同一のgroup_idを持つVP定義を優先して取得する。
+  // 同一のgroup_idを持つVP定義が存在しない場合のみ、group_idが「all」のVP定義を取得する。
   const sql = `
     SELECT
       prs.session_id,
@@ -132,9 +124,7 @@ const getVerifiablePresentationInfo = async (params) => {
 
   // VP詳細情報が存在するか確認する
   if (rows.length === 0) {
-    throw new Error(
-      "Presentation Request issue information not found."
-    );
+    throw new Error("Presentation Request issue information not found.");
   }
 
   return rows[0];
@@ -146,9 +136,7 @@ const getVerifiablePresentationInfo = async (params) => {
  * @param {Object} data DB取得情報
  * @returns {Object} VP詳細レスポンス情報
  */
-const createVerifiablePresentationDetailResponse = (
-  data
-) => {
+const createVerifiablePresentationDetailResponse = (data) => {
   // Presentation Request発行時の情報をJSON形式に変換する
   const vpInfo = parsePresentationJson(data.vpInfo) ?? {};
 
@@ -169,13 +157,9 @@ const createVerifiablePresentationDetailResponse = (
   };
 
   // Presentation Request状態が提示済みの場合のみVP検証結果情報を設定する
-  if (
-    data.status === PRESENTATION_REQUEST_STATUS.PRESENTED
-  ) {
+  if (data.status === PRESENTATION_REQUEST_STATUS.PRESENTED) {
     // VP検証結果情報をJSON形式に変換する
-    const verifyResult = parsePresentationJson(
-      data.verifyResult
-    );
+    const verifyResult = parsePresentationJson(data.verifyResult);
 
     // VP検証結果情報が有効であるか確認する
     if (
@@ -183,9 +167,7 @@ const createVerifiablePresentationDetailResponse = (
       typeof verifyResult !== "object" ||
       Array.isArray(verifyResult)
     ) {
-      throw new Error(
-        "VP verification result is not available."
-      );
+      throw new Error("VP verification result is not available.");
     }
 
     result.verifyResult = verifyResult;
@@ -199,7 +181,7 @@ const createVerifiablePresentationDetailResponse = (
  *
  * @param {Object} params パラメータ
  * @param {string} params.groupId グループID
- * @param {string} params.state Verification Session ID
+ * @param {string} params.state Verification Session ID（既存APIのパスパラメータ名を維持するため、パラメータ名はstateとする）
  * @returns {Promise<Object>} VP詳細情報
  */
 const getVerifiablePresentation = async (params) => {
@@ -219,7 +201,7 @@ const getVerifiablePresentation = async (params) => {
     // Presentation Requestの提示フローを取得する
     const flow = await getPresentationRequestFlow(
       groupId,
-      sessionId
+      sessionId,
     );
 
     // VP詳細情報を取得する
@@ -230,9 +212,7 @@ const getVerifiablePresentation = async (params) => {
     });
 
     // VP詳細レスポンス情報を生成する
-    result = createVerifiablePresentationDetailResponse(
-      data
-    );
+    result = createVerifiablePresentationDetailResponse(data);
 
     logger.debug("sessionId: ", sessionId);
     logger.debug("status: ", result.status);
@@ -246,6 +226,7 @@ const getVerifiablePresentation = async (params) => {
     logger.debug("*** getVerifiablePresentation end ***");
   }
 };
+
 
 
 指定されたVerification Session IDに対応するVP詳細情報を取得する。
@@ -282,10 +263,10 @@ Presentation Request状態管理テーブルから対象のPresentation Request�
 ■取得情報
 ・flow：提示フロー
 
-対象のPresentation Requestが存在しない場合は、Presentation Request未存在エラーを返却する。
+対象のPresentation Requestが存在しない場合は、エラーを返却する。
 
 ■エラー情報
-・エラーコード：PRESENTATION_REQUEST_NOT_FOUND
+・エラーコード：ResourceNotFoundError
 ・エラーメッセージ：Presentation Request not found.
 
 —————————————————
@@ -308,7 +289,7 @@ Presentation Request状態管理テーブルから対象のPresentation Request�
 ■検索対象テーブル
 ・presentation_request_urlまたはorg_presentation_request_url：提示フローに対応するPresentation Request URLテーブル
 ・presentation_request_status：Presentation Request状態管理テーブル
-・vp_definitions：VP定義管理テーブル（グループ固有のVP定義）
+・vp_definitions：VP定義管理テーブル（同一グループのVP定義）
 ・vp_definitions：VP定義管理テーブル（共通のVP定義）
 ・vp：VP管理テーブル
 
@@ -316,14 +297,14 @@ Presentation Request状態管理テーブルから対象のPresentation Request�
 ・Presentation Request URLテーブル.id = presentation_request_status.request_id
 ・Presentation Request URLテーブル.group_id = presentation_request_status.group_id
 
-■結合条件（左外部結合：グループ固有のVP定義）
+■結合条件（左外部結合：同一グループのVP定義）
 ・Presentation Request URLテーブル.vp_definition_name = vp_definitions.name
 ・Presentation Request URLテーブル.group_id = vp_definitions.group_id
 
 ■結合条件（左外部結合：共通のVP定義）
 ・Presentation Request URLテーブル.vp_definition_name = vp_definitions.name
 ・vp_definitions.group_id = 「all」
-・グループ固有のVP定義が存在しないこと（グループ固有のVP定義のidがNULLであること）
+・同一グループのVP定義が存在しないこと（同一グループのVP定義のidがNULLであること）
 
 ■結合条件（左外部結合：VP管理テーブル）
 ・presentation_request_status.session_id = vp.session_id
@@ -351,13 +332,12 @@ Presentation Request状態管理テーブルから対象のPresentation Request�
 ・vp_definitions.description：テンプレート説明
 ・vp.verify_result：VP検証結果情報
 
-テンプレート説明については、グループ固有のVP定義を優先して取得する。
+VP定義管理テーブルからテンプレート説明を取得する際は、Presentation Request URLテーブルに保存されているテンプレート名と一致するVP定義を対象とし、以下の優先順位で取得する。
+・Presentation Request URLテーブルのgroup_idと同一のgroup_idを持つVP定義が存在する場合は、該当するVP定義のdescriptionを取得する。
+・Presentation Request URLテーブルのgroup_idと同一のgroup_idを持つVP定義が存在しない場合のみ、group_idが「all」のVP定義のdescriptionを取得する。
+・いずれのVP定義も存在しない場合は、テンプレート説明としてnullを取得する。
 
-グループ固有のVP定義が存在しない場合のみ、共通のVP定義を取得する。
-
-グループ固有のVP定義が存在し、descriptionがNULLの場合は、共通のVP定義を取得せず、テンプレート説明としてnullを取得する。
-
-グループ固有のVP定義及び共通のVP定義がいずれも存在しない場合は、テンプレート説明としてnullを取得する。
+同一のgroup_idを持つVP定義が存在する場合は、descriptionがNULLであっても、group_idが「all」のVP定義は取得しない。
 
 Presentation Request状態が「PRESENTED」以外の場合は、VP検証結果情報としてnullを取得する。
 
@@ -443,12 +423,8 @@ Presentation Request状態が「PRESENTED」以外の場合は、verifyResultを
 
 
 
-プロパティ,説明,型,必須
-groupId,"グループID
-対象のVerifierのグループIDを指定する。",string,○
-state,"Verification Session ID
-参照対象のPresentation Requestに対応するVerification Session IDを指定する。
-既存APIのパスパラメータ名を維持するため、パラメータ名はstateとする。",string,○
+
+
 
 プロパティ,説明,型,必須
 sessionId,"Verification Session ID
@@ -494,9 +470,10 @@ Presentation Request発行時に設定された有効期限がUnixエポック�
 createDate,"Presentation Request発行日時
 対象のPresentation Requestの発行日時がUnixエポック秒で指定される。",integer,○
 description,"テンプレート説明
-グループ固有のVP定義が存在する場合は、該当するVP定義の説明が指定される。
-グループ固有のVP定義が存在しない場合のみ、共通のVP定義の説明が指定される。
-グループ固有のVP定義及び共通のVP定義がいずれも存在しない場合、または取得対象のVP定義に説明が設定されていない場合は、nullが指定される。",string / null,○
+Presentation Request発行時に使用したテンプレート名に対応するVP定義の説明が指定される。
+Presentation Request URLテーブルのgroup_idと同一のgroup_idを持つVP定義が存在する場合は、該当するVP定義の説明が指定される。
+同一のgroup_idを持つVP定義が存在しない場合のみ、group_idが「all」のVP定義の説明が指定される。
+いずれのVP定義も存在しない場合、または取得対象のVP定義に説明が設定されていない場合は、nullが指定される。",string / null,○
 credentialTypes,"証明書種別一覧
 Presentation Request発行時に指定された証明書種別の一覧が指定される。
 証明書種別情報が存在しない場合は、空配列が指定される。",Array<string>,○
@@ -509,3 +486,14 @@ Presentation Request発行時に保存されたvp_infoのcore_flow.policiesに�
 verifyResult,"VP検証結果情報
 Presentation Request状態が「PRESENTED」の場合のみ設定される。
 VP管理テーブルに保存されている提示情報、証明書情報及び検証ルールごとの検証結果を含むJSON情報が指定される。",object,－
+
+
+
+
+
+
+
+
+
+
+
