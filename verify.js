@@ -1,17 +1,20 @@
+処理名
+Presentation Request ポーリング処理
+
+概要
 walt.id Verifier2からVerification Session情報を定期的に取得し、Presentation Requestの状態及び検証結果をWallet DBに保存する。
-
 ポーリング処理はCloud Verifier APIの起動時に開始し、設定された実行間隔で実行する。
-
 複数のCloud Verifier APIインスタンスで実行される場合、排他制御により同一Sessionに対する検証結果の重複更新を防止する。
 
+処理内容
 
+【ポーリング起動処理】
 
-ポーリング起動処理
-Cloud Verifier API起動時、ポーリング設定情報を取得し、ポーリング処理の有効・無効を判定する。
+Cloud Verifier API起動時、ポーリング設定情報を取得し、ポーリング処理の有効・無効の設定値及び停止処理タイムアウトの妥当性を検証する。
 
 ポーリングが無効に設定されている場合、ポーリング処理を開始しない。
 
-ポーリングが有効に設定されている場合、ポーリング設定値の妥当性を検証する。
+ポーリングが有効に設定されている場合、その他のポーリング設定値の妥当性を検証する。
 
 ポーリング設定情報の詳細については、設定ファイル仕様書を参照すること。
 
@@ -27,32 +30,37 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 
 —————————————————
 
-ポーリング設定値が正常な場合、HTTPサーバの起動完了後にポーリング処理を開始する。
+ポーリングが有効に設定されており、ポーリング設定値が正常な場合、HTTPサーバの起動完了後にポーリング処理を開始する。
 
 ■ログ情報
 ・ログレベル：INFO
 ・ログメッセージ：Presentation Request polling started.
 ・出力情報：ポーリング設定情報
 
+—————————————————
 
+【ポーリング実行処理】
 
-
-
-ポーリング実行処理
 設定されたポーリング実行間隔ごとに、ポーリング処理を実行する。
 
 前回のポーリング処理が終了していない場合、今回のポーリング処理を実行しない。
+
+※ポーリング実行間隔は設定値を使用する。デフォルト値は30秒とする。
 
 —————————————————
 
 ポーリング対象取得処理を行い、取得したポーリング対象ごとに以下の処理を実行する。
 
 ・Verification Session情報取得処理
-・Presentation Request状態判定処理
-・検証結果判定処理（提示完了時のみ）
+・Presentation Request状態判定処理（HTTPステータスが200または404の場合）
+・検証結果判定処理（Verification SessionのstatusがSUCCESSFULまたはFAILEDの場合）
 ・Presentation Request状態及びVP検証結果保存処理
 
 設定された同時処理件数を上限として、ポーリング対象を並列処理する。
+
+※同時処理件数は設定値を使用する。デフォルト値は5件とする。
+※Verification Session情報の取得または解析に失敗した場合も、必要な更新情報の保存及びポーリング対象確保情報の解除を行う。
+※DBエラーが発生した場合は、DBエラー処理を行う。
 
 —————————————————
 
@@ -65,7 +73,8 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 ・DBエラーが発生した場合
 ・ポーリング停止処理が開始された場合
 
-※同一回のポーリング処理内では、処理済みのSessionを再取得しない。
+※同一回のポーリング処理内では、取得済みのSessionを再取得しない。
+※1回の最大処理件数は設定値を使用する。デフォルト値は100件とする。
 
 —————————————————
 
@@ -74,10 +83,16 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 ■ログ情報
 ・ログレベル：INFO
 ・ログメッセージ：Presentation Request polling completed.
-・出力情報：取得件数、状態別件数、失敗件数、処理時間
+・出力情報：取得件数、状態別件数、失敗件数、処理時間、中断有無
 
+※状態別件数は、正常に保存されたPresentation Requestの状態ごとの件数とする。
+※失敗件数は、Verification Session情報の取得、解析またはDB処理等に失敗したSessionの件数とする。
+※証明書の検証結果がFAILUREであることのみを理由として、処理の失敗件数には含めない。
 
-ポーリング対象取得処理
+—————————————————
+
+【ポーリング対象取得処理】
+
 ポーリング対象となるPresentation Request状態管理情報を取得する。
 
 ■検索対象テーブル
@@ -87,7 +102,7 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 ・statusがUNPRESENTEDまたはPRESENTINGであること。
 ・last_checked_atがNULL、またはDBの現在日時からポーリング実行間隔を減算した日時以前であること。
 ・polling_locked_untilがNULL、またはDBの現在日時以前であること。
-・今回のポーリング処理で未処理のSessionであること。
+・今回のポーリング処理で未取得のSessionであること。
 
 ■ソート条件
 ・last_checked_at：昇順（NULLを優先）
@@ -107,6 +122,7 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 ・waltid_status：walt.id Verifier2のSession状態
 ・expires_at：有効期限
 ・last_checked_at：前回ポーリング対象取得日時
+・last_successful_checked_at：前回Verification Session状態確認成功日時
 ・processing_since：検証処理開始確認日時
 ・error_count：連続エラー回数
 
@@ -129,7 +145,8 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 ・update_date：DBの現在日時
 
 ※ポーリング対象確保時間は設定値を使用する。デフォルト値は120秒とする。
-※更新前のlast_checked_atは、後続の有効期限切れ判定で使用するため保持する。
+※更新前のlast_checked_atは、後続の有効期限切れ判定及びログ出力で使用するため保持する。
+※更新したpolling_tokenは、後続のPresentation Request状態及びVP検証結果保存処理で使用するため保持する。
 
 —————————————————
 
@@ -139,8 +156,10 @@ Cloud Verifier API起動時、ポーリング設定情報を取得し、ポー�
 
 walt.id Verifier2へのHTTP通信中は、DBのレコードロックを保持しない。
 
+—————————————————
 
-Verification Session情報取得処理
+【Verification Session情報取得処理】
+
 取得したVerification Session IDを使用し、walt.id Verifier2からVerification Session情報を取得する。
 
 ■エンドポイント
@@ -169,16 +188,18 @@ HTTPステータスが200または404の場合、Presentation Request状態判�
 ■ログ情報
 ・ログレベル：WARN
 ・ログメッセージ：Failed to get Verification Session information.
-・出力情報：Session ID、HTTP StatusまたはError Code、error_count
+・出力情報：Session ID、HTTP StatusまたはError Code、加算後のerror_count
 
 連続エラー回数が設定された閾値以上の場合、エラーログを出力する。
 
 ■エラー情報
 ・ログレベル：ERROR
-・エラーメッセージ：Verification Session information retrieval error threshold exceeded.
-・出力情報：Session ID、error_count、直近のエラー情報
+・エラーメッセージ：Verification Session information retrieval error threshold reached.
+・出力情報：Session ID、加算後のerror_count、直近のエラー情報
 
 Presentation Requestの状態は変更せず、次回以降のポーリング処理で再取得する。
+
+※連続エラー回数の閾値は設定値を使用する。デフォルト値は10回とする。
 
 —————————————————
 
@@ -190,26 +211,46 @@ HTTPステータスが404以外の4xxの場合、連続エラー回数を1加算
 ■エラー情報
 ・ログレベル：ERROR
 ・エラーメッセージ：Verification Session information request failed.
-・出力情報：Session ID、HTTP Status、error_count
+・出力情報：Session ID、HTTP Status、加算後のerror_count
 
 Presentation Requestの状態は変更せず、次回以降のポーリング処理で再取得する。
 
+—————————————————
 
+上記以外のHTTPステータスを取得した場合、連続エラー回数を1加算し、警告ログを出力する。
 
+■更新情報
+・error_count：現在のerror_count＋1
 
-Presentation Request状態判定処理
+■ログ情報
+・ログレベル：WARN
+・ログメッセージ：Unexpected Verification Session HTTP status.
+・出力情報：Session ID、HTTP Status、加算後のerror_count
+
+連続エラー回数が設定された閾値以上の場合、タイムアウト、接続エラーまたはHTTPステータスが5xxの場合と同様にエラーログを出力する。
+
+Presentation Requestの状態は変更せず、次回以降のポーリング処理で再取得する。
+
+—————————————————
+
+【Presentation Request状態判定処理】
+
 Verification Session情報の取得結果をもとに、Presentation Requestの状態を判定する。
 
-HTTPステータスが200で、取得したstatusが定義済みの状態である場合、以下の共通更新情報を設定する。
+HTTPステータスが200で、取得したstatusが定義済みの状態であり、必要な情報の解析及び判定が正常に完了した場合、以下の共通更新情報を設定する。
 
 ■共通更新情報
 ・waltid_status：取得したstatus
+・last_successful_checked_at：Verification Session状態確認成功日時（DBの現在日時）
 ・error_count：0
 
-終端状態（PRESENTED、EXPIRED、LOST）に遷移する場合、以下の更新情報を設定する。
+HTTPステータスにかかわらず、終端状態（PRESENTED、EXPIRED、LOST）に遷移する場合、以下の更新情報を設定する。
 
 ■更新情報
 ・finished_at：DBの現在日時
+
+※有効期限及び検証処理タイムアウトの判定には、DBの現在日時を使用する。
+※expires_atはUnix Time（ミリ秒）で保持するため、日時の単位を統一して比較する。
 
 —————————————————
 
@@ -240,15 +281,17 @@ Presentation Requestの状態を提示中とする。
 
 ■statusがVALIDATING_RECEIVED_REQUESTまたはPROCESSING_FLOWの場合
 
-Presentation Requestの状態を提示中とする。
-
 processing_sinceがNULLの場合、検証処理開始確認日時を設定する。
 
 ■更新情報
-・status：PRESENTING
 ・processing_since：DBの現在日時（未設定の場合のみ）
 
-processing_sinceが設定済みであり、DBの現在日時がprocessing_sinceに検証処理タイムアウトを加算した日時以降の場合、Presentation Requestの状態を確認不能とする。
+DBの現在日時がprocessing_sinceに検証処理タイムアウトを加算した日時より前の場合、Presentation Requestの状態を提示中とする。
+
+■更新情報
+・status：PRESENTING
+
+DBの現在日時がprocessing_sinceに検証処理タイムアウトを加算した日時以降の場合、Presentation Requestの状態を確認不能とする。
 
 ■更新情報
 ・status：LOST
@@ -257,8 +300,9 @@ processing_sinceが設定済みであり、DBの現在日時がprocessing_since�
 ■ログ情報
 ・ログレベル：WARN
 ・ログメッセージ：Verification Session processing timeout.
-・出力情報：Session ID、result_reason、変更前のstatus、expires_at、更新前のlast_checked_at、processing_since
+・出力情報：Session ID、result_reason、変更前のstatus、expires_at、更新前のlast_checked_at、更新前のlast_successful_checked_at、processing_since
 
+※processing_sinceが未設定の場合は、今回設定した日時を使用して判定する。
 ※検証処理タイムアウトは設定値を使用する。デフォルト値は600秒とする。
 
 —————————————————
@@ -301,6 +345,8 @@ Presentation Requestの状態は変更せず、警告ログを出力する。
 
 次回以降のポーリング処理で再取得する。
 
+※waltid_status、last_successful_checked_at及びerror_countは変更しない。
+
 —————————————————
 
 【HTTPステータスが404の場合】
@@ -310,7 +356,8 @@ Presentation Requestの状態は変更せず、警告ログを出力する。
 ・DBの現在日時がexpires_at以降であること。
 ・statusがUNPRESENTED、またはstatusがPRESENTINGかつwaltid_statusがIN_USEであること。
 ・更新前のlast_checked_atがNULLではなく、expires_atより前であること。
-・有効期限前に未提示またはIN_USEであることを正常に確認できていること。
+・last_successful_checked_atがNULLではなく、expires_atより前であること。
+・waltid_statusがACTIVE、UNUSEDまたはIN_USEであること。
 
 ■更新情報
 ・status：EXPIRED
@@ -328,7 +375,9 @@ Presentation Requestの状態は変更せず、警告ログを出力する。
 ■ログ情報
 ・ログレベル：WARN
 ・ログメッセージ：Verification Session not found.
-・出力情報：Session ID、result_reason、変更前のstatus、expires_at、更新前のlast_checked_at、processing_since
+・出力情報：Session ID、result_reason、変更前のstatus、expires_at、更新前のlast_checked_at、last_successful_checked_at、processing_since
+
+※HTTPステータスが404の場合、waltid_status及びlast_successful_checked_atは変更しない。
 
 —————————————————
 
@@ -339,10 +388,14 @@ Verification Session情報の解析に失敗した場合、Presentation Request�
 ・ログメッセージ：Failed to parse Verification Session information.
 ・出力情報：Session ID、エラー情報
 
-次回以降のポーリング処理で再取得する。
+解析及び判定途中で設定した状態更新情報は破棄し、次回以降のポーリング処理で再取得する。
 
+※提示者DID取得等の処理でDBエラーが発生した場合は、解析エラーとして扱わず、DBエラー処理を行う。
 
-検証結果判定処理
+—————————————————
+
+【検証結果判定処理】
+
 Verification Session情報をもとに、以下の順序で検証結果を判定する。
 
 いずれかの判定条件を満たした場合、後続の判定処理は行わない。
@@ -360,6 +413,8 @@ presented_raw_data.vpTokenから、クエリごとのVP提示件数を取得す�
 ・result_reason：VP_COUNT_EXCEEDED
 
 ※VP提示件数はクエリ単位で判定する。複数クエリのVP提示件数の合計では判定しない。
+※credential_setsが指定されている場合も、同様にクエリ単位で判定する。
+※Verification SessionのstatusがSUCCESSFULの場合も、本判定を優先する。
 
 —————————————————
 
@@ -387,8 +442,11 @@ statusがFAILEDであり、以下の条件をすべて満たす場合、旧形�
 ・result：SUCCESS
 ・result_reason：LEGACY_VCT_INTEGRITY
 
-※VCの検証ルールは、vc_policies及びspecific_vc_policiesを対象とする。
+※VPの検証ルールはpolicy_results.vp_policiesを対象とする。
+※VCの検証ルールはpolicy_results.vc_policies及びpolicy_results.specific_vc_policiesを対象とする。
 ※successがtrueではない検証ルールを失敗として扱う。
+※検証結果情報が不足しており、上記の条件を確認できない場合は、本判定による検証成功とはしない。
+※vct-integrityのエラーメッセージはwalt.id Verifier2のバージョンに依存するため、バージョンアップ時に判定条件の妥当性を確認すること。
 
 —————————————————
 
@@ -400,8 +458,10 @@ statusがFAILEDであり、以下の条件をすべて満たす場合、旧形�
 ・result：FAILURE
 ・result_reason：POLICY_FAILED
 
+—————————————————
 
-Presentation Request状態及びVP検証結果保存処理
+【Presentation Request状態及びVP検証結果保存処理】
+
 Verification Session情報取得処理、Presentation Request状態判定処理及び検証結果判定処理で設定した更新情報をもとに、Presentation Request状態管理情報を更新する。
 
 ■更新対象テーブル
@@ -421,6 +481,8 @@ Verification Session情報取得処理、Presentation Request状態判定処理�
 ・update_date：DBの現在日時
 
 ※各処理で更新情報が設定されていない項目は変更しない。
+※Verification Session情報の取得または解析に失敗した場合も、ポーリング対象確保情報の解除を行う。
+※ポーリング対象確保期限の判定には、更新処理実行時点のDBの現在日時を使用する。
 
 —————————————————
 
@@ -435,6 +497,8 @@ Verification Session情報取得処理、Presentation Request状態判定処理�
 
 更新後のstatusがPRESENTEDの場合、Verification Session情報からVP検証結果を生成し、保存する。
 
+同一session_idのVP検証結果が未登録の場合、以下の情報を登録する。
+
 ■登録対象テーブル
 ・vp
 
@@ -443,12 +507,14 @@ Verification Session情報取得処理、Presentation Request状態判定処理�
 ・group_id：グループID
 ・vp_token：VP Token情報
 ・verify_result：検証結果情報
+・state：NULL
+・user_id：NULL
 ・create_date：DBの現在日時
 ・update_date：DBの現在日時
 
 ※VP Token情報が存在しない場合はNULLとする。
 ※検証結果に含まれる検証ルールの引数及び認証情報は除外して保存する。
-※state及びuser_idは使用せず、NULLとする。
+※state及びuser_idは使用しない。
 
 —————————————————
 
@@ -464,13 +530,20 @@ Verification Session情報取得処理、Presentation Request状態判定処理�
 ■更新情報
 ・vp_token：VP Token情報
 ・verify_result：検証結果情報
+・state：NULL
+・user_id：NULL
 ・update_date：DBの現在日時
+
+※VP検証結果の登録または更新が正常に完了しなかった場合は、DBエラー処理を行う。
+※VP検証結果の更新件数が0件の場合も、DBエラーとして扱う。
 
 —————————————————
 
-Presentation Request状態管理情報の更新及びVP検証結果の保存は、同一トランザクション内で行う。
+Presentation Request状態管理情報の更新及びVP検証結果の保存は、Session単位の同一トランザクション内で行う。
 
 すべてのDB処理が正常に完了した場合、トランザクションをコミットする。
+
+いずれかのDB処理に失敗した場合、DBエラー処理を行う。
 
 —————————————————
 
@@ -485,11 +558,15 @@ Presentation Requestの状態が変更された場合、トランザクション
 
 保存したPresentation Request状態管理情報及びVP検証結果は、今回の対応では保持期間を設けず、自動削除を行わない。
 
-VP Token、証明書の詳細情報、Verification Session Response全体及び検証ルールに含まれる引数・認証情報は、ログに出力しない。
+本ポーリング処理全体において、VP Token、証明書の詳細情報、Verification Session Response全体及び検証ルールに含まれる引数・認証情報は、ログに出力しない。
 
+エラー情報をログに出力する場合も、上記の情報が含まれないようにする。
 
-DBエラー処理
-DB処理中にエラーが発生した場合、実行中のトランザクションをロールバックし、エラーログを出力する。
+—————————————————
+
+【DBエラー処理】
+
+ポーリング処理内のDB処理（ポーリング対象取得、提示者DID取得、Presentation Request状態更新、VP検証結果保存等）でエラーが発生した場合、エラーが発生したトランザクションが存在する場合はロールバックし、エラーログを出力する。
 
 ■エラー情報
 ・ログレベル：ERROR
@@ -508,11 +585,11 @@ DB処理中にエラーが発生した場合、実行中のトランザクショ
 
 確保済みのポーリング対象のうち、処理が完了していないレコードについては、ポーリング実行間隔及びポーリング対象確保期限の経過後に再取得可能とする。
 
-Cloud Verifier APIは停止せず、次回のポーリング処理を設定された実行間隔に従って実行する。
+Cloud Verifier APIは停止せず、停止処理が開始されていない場合は、次回のポーリング処理を設定された実行間隔に従って実行する。
 
+—————————————————
 
-
-ポーリング停止処理
+【ポーリング停止処理】
 
 Cloud Verifier API停止時（SIGTERMまたはSIGINT受信時）、ポーリングタイマーを停止し、新規ポーリング処理及びHTTPリクエストの受付を停止する。
 
@@ -527,6 +604,7 @@ Cloud Verifier API停止時（SIGTERMまたはSIGINT受信時）、ポーリン�
 ■ログ情報
 ・ログレベル：INFO
 ・ログメッセージ：Presentation Request polling stopped.
+・出力情報：停止処理時間
 ・終了コード：0
 
 —————————————————
@@ -540,13 +618,5 @@ Cloud Verifier API停止時（SIGTERMまたはSIGINT受信時）、ポーリン�
 ・終了コード：1
 
 ※停止処理タイムアウトは設定値を使用する。デフォルト値は30秒とする。
-
-
-
-
-
-
-
-
-
-
+※停止処理タイムアウトは、停止シグナル受信時からCloud Verifier APIの終了までの停止処理全体に適用する。
+※ポーリング処理が無効に設定されている場合も、HTTPサーバ及びDBコネクションプールの停止処理を行う。
