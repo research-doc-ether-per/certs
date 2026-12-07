@@ -1,377 +1,204 @@
-// Presentation Request状態検索条件
-const PRESENTATION_REQUEST_SEARCH_STATUS = Object.freeze({
-  ALL: 'ALL',
-  UNPRESENTED: 'UNPRESENTED',
-  PRESENTED: 'PRESENTED',
-  EXPIRED: 'EXPIRED'
-})
+指定されたVerifierグループのVP一覧を取得する。
 
-// Presentation Request状態検索条件マッピング
-const PRESENTATION_REQUEST_SEARCH_STATUS_MAP = Object.freeze({
-  [PRESENTATION_REQUEST_SEARCH_STATUS.UNPRESENTED]: Object.freeze([
-    PRESENTATION_REQUEST_STATUS.UNPRESENTED,
-    PRESENTATION_REQUEST_STATUS.PRESENTING
-  ]),
-  [PRESENTATION_REQUEST_SEARCH_STATUS.PRESENTED]: Object.freeze([
-    PRESENTATION_REQUEST_STATUS.PRESENTED
-  ]),
-  [PRESENTATION_REQUEST_SEARCH_STATUS.EXPIRED]: Object.freeze([
-    PRESENTATION_REQUEST_STATUS.EXPIRED,
-    PRESENTATION_REQUEST_STATUS.LOST
-  ])
-})
+—————————————————
+
+Verifierが存在するか確認する。
+
+■検索対象テーブル
+・verifier：Verifier管理テーブル
+
+■検索条件
+・group_id：リクエストパラメータのgroupId
+
+対象のVerifierが存在しない場合は、Verifier未存在エラーを返却する。
+
+—————————————————
+
+Presentation Request状態管理テーブルからリクエスト一覧を取得する。
+
+■検索対象テーブル
+・presentation_request_status：Presentation Request状態管理テーブル
+・presentation_request_url：個別Presentation Request URL管理テーブル
+・org_presentation_request_url：組織Presentation Request URL管理テーブル
+
+■結合条件
+・presentation_request_status.flowが個別の場合、presentation_request_status.request_idとpresentation_request_url.idが一致し、presentation_request_status.group_idとpresentation_request_url.group_idが一致すること。
+・presentation_request_status.flowが組織の場合、presentation_request_status.request_idとorg_presentation_request_url.idが一致し、presentation_request_status.group_idとorg_presentation_request_url.group_idが一致すること。
+
+■検索条件
+・presentation_request_status.group_id：リクエストパラメータのgroupId
+
+リクエストパラメータのstatusが指定されていない場合は「ALL」とする。
+リクエストパラメータのstatusに応じて、以下の状態検索条件を追加する。
+・ALL：状態による絞り込みを行わない。
+・UNPRESENTED：presentation_request_status.statusが「UNPRESENTED」または「PRESENTING」であること。
+・PRESENTED：presentation_request_status.statusが「PRESENTED」であること。
+・EXPIRED：presentation_request_status.statusが「EXPIRED」または「LOST」であること。
+
+リクエストパラメータのkeywordが指定されている場合は、以下のいずれかの項目に検索キーワードが含まれるリクエストを取得する。
+・テンプレート名
+・発行者
+・提示者DID
+
+キーワード検索は大文字と小文字を区別しない部分一致検索とする。
+検索キーワードの前後の空白を除去し、空文字の場合はキーワードによる絞り込みを行わない。
+
+■取得情報
+・presentation_request_status.session_id：Verification Session ID
+・presentation_request_status.request_id：Presentation Request ID
+・presentation_request_status.flow：提示フロー
+・presentation_request_status.presenter_did：提示者DID
+・presentation_request_status.status：リクエスト状態
+・presentation_request_status.result：検証結果
+・presentation_request_status.result_reason：検証結果理由
+・presentation_request_status.expires_at：リクエスト有効期限
+・presentation_request_status.create_date：リクエスト発行日時
+・presentation_request_url.vp_definition_nameまたはorg_presentation_request_url.vp_definition_name：テンプレート名
+・presentation_request_url.vp_infoまたはorg_presentation_request_url.vp_info：リクエスト発行時の情報
+・org_presentation_request_url.issued_by_user_id：発行者ユーザID
+
+■ソート条件
+・presentation_request_status.create_date：降順
+・presentation_request_status.session_id：昇順
+
+リクエスト発行日時の降順で取得する。
+リクエスト発行日時が同一の場合は、Verification Session IDの昇順で取得する。
+同一のPresentation Request IDに複数のVerification Sessionが存在する場合は、Verification Session単位で取得する。
+
+—————————————————
+
+取得したリクエスト情報からVP一覧レスポンスを生成する。
+
+■レスポンス情報
+・sessionId：Verification Session ID
+・requestId：Presentation Request ID
+・flow：提示フロー
+・vpDefinitionName：テンプレート名
+・issuedBy：発行者
+・presenterDid：提示者DID
+・status：リクエスト状態
+・result：検証結果
+・resultReason：検証結果理由
+・expiresAt：リクエスト有効期限（Unix Time：ミリ秒）
+・createDate：リクエスト発行日時（Unix Time：秒）
+
+発行者情報、提示者DID、検証結果及び検証結果理由が存在しない場合は、該当項目にNULLを設定する。
+リクエスト状態はDBに保存されている値をそのまま設定する。
+取得したリクエスト情報が存在しない場合は、listに空配列を設定する。
+
+生成したVP一覧情報を返却する。
 
 
-PRESENTATION_REQUEST_SEARCH_STATUS,
-PRESENTATION_REQUEST_SEARCH_STATUS_MAP,
 
 
-  const {
-  PRESENTATION_REQUEST_STATUS,
-  PRESENTATION_REQUEST_SEARCH_STATUS,
-  PRESENTATION_REQUEST_SEARCH_STATUS_MAP
-} = require('../../constants/credentialConstants')
 
 
-  // VP情報取得用共通SQL
-const VERIFIABLE_PRESENTATION_SELECT_SQL = `
-  SELECT
-    prs.session_id,
-    prs.request_id,
-    prs.group_id,
-    prs.flow,
-    prs.presenter_did,
-    prs.status,
-    prs.result,
-    prs.result_reason,
-    prs.expires_at,
-    prs.create_date,
-    COALESCE(
-      pru.vp_definition_name,
-      opru.vp_definition_name
-    ) AS vp_definition_name,
-    COALESCE(
-      pru.vp_info,
-      opru.vp_info
-    ) AS vp_info,
-    COALESCE(
-      pru.credential_types,
-      opru.credential_types
-    ) AS credential_types,
-    opru.issued_by_user_id
-  FROM presentation_request_status AS prs
-  LEFT JOIN presentation_request_url AS pru
-    ON prs.flow = 'individual'
-    AND prs.request_id = pru.id
-    AND prs.group_id = pru.group_id
-  LEFT JOIN org_presentation_request_url AS opru
-    ON prs.flow = 'org'
-    AND prs.request_id = opru.id
-    AND prs.group_id = opru.group_id
-`
 
-/**
- * JSON形式の情報を取得する
- *
- * @param {string|Object|null} data JSON情報
- * @returns {Object|null} JSON情報
- */
-const parsePresentationJson = (data) => {
-  if (data === null || data === undefined) {
-    return null
-  }
 
-  return typeof data === 'string'
-    ? JSON.parse(data)
-    : data
-}
 
-/**
- * VP基本情報を生成する
- *
- * @param {Object} data DB取得情報
- * @param {Object} vpInfo リクエスト発行時の情報
- * @returns {Object} VP基本情報
- */
-const createVerifiablePresentationResponse = (
-  data,
-  vpInfo = {}
-) => {
-  return {
-    sessionId: data.sessionId,
-    requestId: data.requestId,
-    flow: data.flow,
-    vpDefinitionName: data.vpDefinitionName,
-    issuedBy: vpInfo.issuedBy ?? data.issuedByUserId ?? null,
-    presenterDid: data.presenterDid,
-    status: data.status,
-    result: data.result,
-    resultReason: data.resultReason,
-    expiresAt: Number(data.expiresAt),
-    createDate: data.createDate
-  }
-}
 
-/**
- * VP一覧取得用の検索条件を生成する
- *
- * @param {Object} params パラメータ
- * @param {string} params.groupId グループID
- * @param {string} [params.status] リクエスト状態
- * @param {string} [params.keyword] 検索キーワード
- * @returns {Object} 検索条件及びパラメータ
- */
-const createVerifiablePresentationSearchCondition = (params) => {
-  const {
-    groupId,
-    status = PRESENTATION_REQUEST_SEARCH_STATUS.ALL,
-    keyword
-  } = params
 
-  const conditions = [
-    'prs.group_id = $1'
-  ]
+指定されたVerification Session IDに対応するVP詳細情報を取得する。
 
-  const values = [groupId]
+—————————————————
 
-  // リクエスト状態の検索条件を設定する
-  if (status !== PRESENTATION_REQUEST_SEARCH_STATUS.ALL) {
-    const statuses = PRESENTATION_REQUEST_SEARCH_STATUS_MAP[status]
+Verifierが存在するか確認する。
 
-    if (!Array.isArray(statuses)) {
-      throw new Error('Invalid Presentation Request status.')
-    }
+■検索対象テーブル
+・verifier：Verifier管理テーブル
 
-    values.push(statuses)
+■検索条件
+・group_id：リクエストパラメータのgroupId
 
-    conditions.push(
-      `prs.status = ANY($${values.length}::varchar[])`
-    )
-  }
+対象のVerifierが存在しない場合は、Verifier未存在エラーを返却する。
 
-  // 検索キーワードの妥当性を確認する
-  if (keyword !== undefined && typeof keyword !== 'string') {
-    throw new Error('Invalid Presentation Request search keyword.')
-  }
+—————————————————
 
-  // 検索キーワードの検索条件を設定する
-  if (keyword?.trim()) {
-    values.push(keyword.trim())
+Presentation Request状態管理テーブルから指定されたリクエストの詳細情報を取得する。
 
-    const index = values.length
+■検索対象テーブル
+・presentation_request_status：Presentation Request状態管理テーブル
+・presentation_request_url：個別Presentation Request URL管理テーブル
+・org_presentation_request_url：組織Presentation Request URL管理テーブル
+・vp：VP管理テーブル
 
-    conditions.push(`
-      (
-        STRPOS(
-          LOWER(COALESCE(
-            pru.vp_definition_name,
-            opru.vp_definition_name,
-            ''
-          )),
-          LOWER($${index})
-        ) > 0
-        OR STRPOS(
-          LOWER(COALESCE(
-            pru.vp_info::jsonb ->> 'issuedBy',
-            opru.vp_info::jsonb ->> 'issuedBy',
-            opru.issued_by_user_id,
-            ''
-          )),
-          LOWER($${index})
-        ) > 0
-        OR STRPOS(
-          LOWER(COALESCE(
-            prs.presenter_did,
-            ''
-          )),
-          LOWER($${index})
-        ) > 0
-      )
-    `)
-  }
+■結合条件
+・presentation_request_status.flowが個別の場合、presentation_request_status.request_idとpresentation_request_url.idが一致し、presentation_request_status.group_idとpresentation_request_url.group_idが一致すること。
+・presentation_request_status.flowが組織の場合、presentation_request_status.request_idとorg_presentation_request_url.idが一致し、presentation_request_status.group_idとorg_presentation_request_url.group_idが一致すること。
+・presentation_request_status.statusが「PRESENTED」の場合、presentation_request_status.session_idとvp.session_idが一致し、presentation_request_status.group_idとvp.group_idが一致すること。
 
-  return {
-    conditions,
-    values
-  }
-}
+■検索条件
+・presentation_request_status.group_id：リクエストパラメータのgroupId
+・presentation_request_status.session_id：リクエストパラメータのsessionId
 
-/**
- * VP一覧を取得する
- *
- * @param {Object} params パラメータ
- * @param {string} params.groupId グループID
- * @param {string} [params.status] リクエスト状態
- * @param {string} [params.keyword] 検索キーワード
- * @returns {Promise<Object>} VP一覧
- */
-const listVerifiablePresentations = async (params) => {
-  logger.debug('*** listVerifiablePresentations start ***')
+■取得情報
+・presentation_request_status.session_id：Verification Session ID
+・presentation_request_status.request_id：Presentation Request ID
+・presentation_request_status.flow：提示フロー
+・presentation_request_status.presenter_did：提示者DID
+・presentation_request_status.status：リクエスト状態
+・presentation_request_status.result：検証結果
+・presentation_request_status.result_reason：検証結果理由
+・presentation_request_status.expires_at：リクエスト有効期限
+・presentation_request_status.create_date：リクエスト発行日時
+・presentation_request_url.vp_definition_nameまたはorg_presentation_request_url.vp_definition_name：テンプレート名
+・presentation_request_url.vp_infoまたはorg_presentation_request_url.vp_info：リクエスト発行時の情報
+・presentation_request_url.credential_typesまたはorg_presentation_request_url.credential_types：証明書種別情報
+・org_presentation_request_url.issued_by_user_id：発行者ユーザID
+・vp.verify_result：検証結果情報
 
-  const { groupId } = params
+対象のリクエストが存在しない場合は、リクエスト未存在エラーを返却する。
 
-  let result = {}
+■エラー情報
+・エラーコード：PRESENTATION_REQUEST_NOT_FOUND
+・エラーメッセージ：Presentation Request not found.
 
-  try {
-    // Verifierが存在するか確認する
-    await checkVerifierExists(groupId)
+—————————————————
 
-    // 検索条件を生成する
-    const {
-      conditions,
-      values
-    } = createVerifiablePresentationSearchCondition(params)
+取得したリクエスト情報からVP詳細レスポンスの基本情報を生成する。
 
-    // VP一覧を取得する
-    const sql = `
-      ${VERIFIABLE_PRESENTATION_SELECT_SQL}
-      WHERE
-        ${conditions.join(' AND ')}
-      ORDER BY
-        prs.create_date DESC,
-        prs.session_id ASC
-    `
+■レスポンス情報
+・sessionId：Verification Session ID
+・requestId：Presentation Request ID
+・flow：提示フロー
+・vpDefinitionName：テンプレート名
+・issuedBy：発行者
+・presenterDid：提示者DID
+・status：リクエスト状態
+・result：検証結果
+・resultReason：検証結果理由
+・expiresAt：リクエスト有効期限（Unix Time：ミリ秒）
+・createDate：リクエスト発行日時（Unix Time：秒）
+・description：テンプレート説明
+・credentialTypes：証明書種別情報
+・dcql：リクエスト発行時に使用した提示条件
+・policies：リクエスト発行時に使用した検証ルール
 
-    const { rows } = await walletDBService.query(
-      sql,
-      values
-    )
+テンプレート説明、発行者情報、提示者DID、検証結果及び検証結果理由が存在しない場合は、該当項目にNULLを設定する。
+証明書種別情報が存在しない場合は、credentialTypesに空配列を設定する。
+リクエスト状態はDBに保存されている値をそのまま設定する。
+リクエスト発行時に保存された提示条件及び検証ルールをJSON形式に変換して設定する。
 
-    // VP一覧レスポンスを生成する
-    const datas = rows.map((data) => {
-      const vpInfo = parsePresentationJson(data.vpInfo) || {}
+—————————————————
 
-      return createVerifiablePresentationResponse(
-        data,
-        vpInfo
-      )
-    })
+リクエスト状態が「PRESENTED」の場合は、VP管理テーブルから取得した検証結果情報をレスポンスに設定する。
 
-    result = { list: datas }
+■レスポンス情報
+・verifyResult：検証結果情報
 
-    logger.debug('list count: ', datas.length)
+検証結果情報はJSON形式に変換して設定する。
+提示情報、証明書情報及び検証ルールごとの検証結果を含む検証結果情報を設定する。
+検証結果理由が「VP_COUNT_EXCEEDED」の場合も、保存されている検証結果情報を設定する。
+リクエスト状態が「PRESENTED」であるにもかかわらず、検証結果情報が存在しない場合、または検証結果情報が不正な場合は、システムエラーを返却する。
+リクエスト状態が「PRESENTED」以外の場合は、verifyResultを設定しない。
 
-    return result
-  } catch (error) {
-    logger.error('error.code: ', error.code)
-    logger.error('error.name: ', error.name)
-    throw error
-  } finally {
-    logger.debug('*** listVerifiablePresentations end ***')
-  }
-}
+■エラー情報
+・エラーメッセージ：VP verification result is not available.
 
-/**
- * VP参照サービス
- *
- * @param {Object} params パラメータ
- * @param {string} params.groupId グループID
- * @param {string} params.sessionId Verification Session ID
- * @returns {Promise<Object>} VP詳細情報
- */
-const getVerifiablePresentation = async (params) => {
-  logger.debug('*** getVerifiablePresentation start ***')
+—————————————————
 
-  const {
-    groupId,
-    sessionId
-  } = params
+生成したVP詳細情報を返却する。
 
-  let result = {}
 
-  try {
-    // Verifierが存在するか確認する
-    await checkVerifierExists(groupId)
 
-    // VP詳細情報を取得する
-    const sql = `
-      SELECT
-        request_info.*,
-        vp.verify_result
-      FROM (
-        ${VERIFIABLE_PRESENTATION_SELECT_SQL}
-        WHERE
-          prs.group_id = $1
-          AND prs.session_id = $2
-      ) AS request_info
-      LEFT JOIN vp
-        ON request_info.session_id = vp.session_id
-        AND request_info.group_id = vp.group_id
-        AND request_info.status = $3
-    `
 
-    const { rows } = await walletDBService.query(
-      sql,
-      [
-        groupId,
-        sessionId,
-        PRESENTATION_REQUEST_STATUS.PRESENTED
-      ]
-    )
-
-    // 対象のリクエストが存在するか確認する
-    if (rows.length === 0) {
-      const error = new Error('Presentation Request not found.')
-      error.code = 'PRESENTATION_REQUEST_NOT_FOUND'
-      throw error
-    }
-
-    const data = rows[0]
-
-    // リクエスト発行時の情報を取得する
-    const vpInfo = parsePresentationJson(data.vpInfo) || {}
-
-    // VP詳細レスポンスの基本情報を生成する
-    result = {
-      ...createVerifiablePresentationResponse(
-        data,
-        vpInfo
-      ),
-      description: vpInfo.description ?? null,
-      credentialTypes: data.credentialTypes ?? [],
-      dcql: vpInfo.dcql ?? null,
-      policies: vpInfo.policies ?? null
-    }
-
-    // 提示済みの場合のみ検証結果情報を設定する
-    if (
-      data.status === PRESENTATION_REQUEST_STATUS.PRESENTED
-    ) {
-      const verifyResult = parsePresentationJson(
-        data.verifyResult
-      )
-
-      // 検証結果情報が存在するか確認する
-      if (
-        !verifyResult ||
-        typeof verifyResult !== 'object' ||
-        Array.isArray(verifyResult)
-      ) {
-        throw new Error('VP verification result is not available.')
-      }
-
-      // 検証結果情報を設定する
-      result.verifyResult = verifyResult
-    }
-
-    logger.debug('sessionId: ', sessionId)
-    logger.debug('status: ', result.status)
-
-    return result
-  } catch (error) {
-    logger.error('error.code: ', error.code)
-    logger.error('error.name: ', error.name)
-    throw error
-  } finally {
-    logger.debug('*** getVerifiablePresentation end ***')
-  }
-}
-
-module.exports = {
-  issueOrgPresentationRequestURLById,
-  registOrgPresentationRequestInfo,
-  issuePresentationRequestURLById,
-  registPresentationRequestInfo,
-  listVerifiablePresentations,
-  getVerifiablePresentation
-}
