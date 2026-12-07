@@ -1,72 +1,140 @@
--- * Presentation Request状態管理テーブル
-CREATE TABLE presentation_request_status (
-    session_id VARCHAR(128) NOT NULL,
-    flow VARCHAR(16) NOT NULL,
-    request_id UUID NOT NULL,
-    group_id VARCHAR(128) NOT NULL,
-    presenter_did TEXT DEFAULT NULL,
-    status VARCHAR(16) NOT NULL DEFAULT 'UNPRESENTED',
-    waltid_status VARCHAR(32) DEFAULT NULL,
-    result VARCHAR(16) DEFAULT NULL,
-    result_reason VARCHAR(32) DEFAULT NULL,
-    expires_at BIGINT NOT NULL,
-    last_checked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    processing_since TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    error_count INTEGER NOT NULL DEFAULT 0,
-    finished_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    polling_token UUID DEFAULT NULL,
-    polling_locked_until TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    create_date TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    update_date TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (session_id)
-);
+const { getPool, close } = require('../../database/walletDB')
+const {
+  query,
+  select,
+  insert,
+  update,
+  remove,
+  count,
+  exists,
+  getLatestByGroup,
+  withTransaction,
+} = require('./postgresService')
 
--- * ポーリング対象検索用インデックス
-CREATE INDEX idx_prs_polling
-    ON presentation_request_status (status, last_checked_at)
-    WHERE status IN ('UNPRESENTED', 'PRESENTING');
+const walletDBPool = getPool()
 
--- * リクエスト検索用インデックス
-CREATE INDEX idx_prs_request
-    ON presentation_request_status (flow, request_id);
+module.exports = {
+  // 通常操作：walletDBPoolを自動使用し、キーをキャメルケースで返却
+  query: (sql, values) => query(walletDBPool, sql, values),
+  select: (table, cond, orderBy, limit, offset) =>
+    select(walletDBPool, table, cond, orderBy, limit, offset),
+  insert: (table, data) => insert(walletDBPool, table, data),
+  update: (table, data, cond) => update(walletDBPool, table, data, cond),
+  remove: (table, cond) => remove(walletDBPool, table, cond),
+  count: (table, cond) => count(walletDBPool, table, cond),
+  exists: (table, cond) => exists(walletDBPool, table, cond),
+  getLatestByGroup: (table, groups, date, cond) =>
+    getLatestByGroup(walletDBPool, table, groups, date, cond),
+
+  // トランザクション操作
+  withTransaction: (fn) => withTransaction(walletDBPool, fn),
+
+  // トランザクション内部で直接使用
+  _query: query,
+  _select: select,
+  _insert: insert,
+  _update: update,
+  _remove: remove,
+  _count: count,
+  _exists: exists,
+  _getLatestByGroup: getLatestByGroup,
+  walletDBPool: walletDBPool,
+
+  // shutdown用
+  close,
+}
 
 
--- * VP管理テーブル
-CREATE TABLE vp (
-    session_id VARCHAR(128) NOT NULL,
-    group_id VARCHAR(128) NOT NULL,
-    state VARCHAR(128) DEFAULT NULL,
-    vp_token TEXT NOT NULL,
-    verify_result TEXT NOT NULL,
-    user_id VARCHAR(128) DEFAULT NULL,
-    create_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    update_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (session_id)
-);
+/**
+ * SQLを実行する
+ *
+ * @param {Pool|Client} client - Poolまたはトランザクション用Client
+ * @param {string} sql - 実行するSQL
+ * @param {Array} [values=[]] - バインドパラメータ配列
+ * @returns {Promise<Object>} SQL実行結果
+ */
+const query = async (client, sql, values = []) => {
+  logger.debug('*** query start ***')
+
+  try {
+    const res = await client.query(sql, values)
+
+    return {
+      rows: res.rows.map(mapRow),
+      rowCount: res.rowCount,
+    }
+  } catch (error) {
+    logger.error('error.message: ', error.message)
+    logger.error('error.stack: ', error.stack)
+    throw error
+  } finally {
+    logger.debug('*** query end ***')
+  }
+}
 
 
--- * VP管理テーブル変更
+/**
+ * WHERE句を構築するユーティリティ
+ *
+ * @param {Object} conditions - 検索条件オブジェクト
+ * @param {number} offset - バインドパラメータの開始インデックス
+ * @returns {{ clause: string, values: any[] }}
+ */
+const buildWhere = (conditions = {}, offset = 0) => {
+  logger.debug('*** buildWhere start ***')
 
--- Session ID追加
-ALTER TABLE vp
-    ADD COLUMN session_id VARCHAR(128);
+  let result
 
--- 既存主キー制約削除
-ALTER TABLE vp
-    DROP CONSTRAINT vp_pkey;
+  try {
+    const keys = Object.keys(conditions)
 
--- NOT NULL制約解除
-ALTER TABLE vp
-    ALTER COLUMN state DROP NOT NULL,
-    ALTER COLUMN user_id DROP NOT NULL;
+    if (!keys.length) {
+      result = { clause: '', values: [] }
+      return result
+    }
 
--- Session IDのNOT NULL制約追加
-ALTER TABLE vp
-    ALTER COLUMN session_id SET NOT NULL;
+    const parts = []
+    const values = []
 
--- 主キー制約追加
-ALTER TABLE vp
-    ADD PRIMARY KEY (session_id);
+    keys.forEach((col) => {
+      const val = conditions[col]
 
+      if (val === null) {
+        parts.push(`"${col}" IS NULL`)
+      } else {
+        parts.push(`"${col}" = $${offset + values.length + 1}`)
+        values.push(val)
+      }
+    })
+
+    result = {
+      clause: `WHERE ${parts.join(' AND ')}`,
+      values: values,
+    }
+
+    return result
+  } catch (error) {
+    logger.error('error.message: ', error.message)
+    throw error
+  } finally {
+    logger.debug('*** buildWhere end ***')
+  }
+}
+
+
+module.exports = {
+  toNullIfEmpty,
+  convertResponseData,
+  mapRow,
+  query,
+  select,
+  insert,
+  update,
+  remove,
+  count,
+  exists,
+  getLatestByGroup,
+  withTransaction,
+}
 
 
