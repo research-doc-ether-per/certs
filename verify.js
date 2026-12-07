@@ -1,5 +1,114 @@
-// Presentation Request種別
-const PRESENTATION_REQUEST_FLOW = {
-  INDIVIDUAL: 'individual',
-  ORG: 'org',
+"presentationRequestPolling": {
+    "enabled": true,
+    "intervalSeconds": 30,
+    "batchSize": 100,
+    "concurrency": 5,
+    "requestTimeoutSeconds": 10,
+    "processingTimeoutSeconds": 600,
+    "maxErrorCount": 10
+  }
+
+
+// Presentation Requestステータス
+const PRESENTATION_REQUEST_STATUS = {
+  UNPRESENTED: 'UNPRESENTED',
+  PRESENTING: 'PRESENTING',
+  PRESENTED: 'PRESENTED',
+  EXPIRED: 'EXPIRED',
+  LOST: 'LOST',
 }
+
+// Presentation Request検証結果
+const PRESENTATION_REQUEST_RESULT = {
+  SUCCESS: 'SUCCESS',
+  FAILURE: 'FAILURE',
+}
+
+// Presentation Request検証結果理由
+const PRESENTATION_REQUEST_RESULT_REASON = {
+  VP_COUNT_EXCEEDED: 'VP_COUNT_EXCEEDED',
+  LEGACY_VCT_INTEGRITY: 'LEGACY_VCT_INTEGRITY',
+  POLICY_FAILED: 'POLICY_FAILED',
+  SESSION_NOT_FOUND: 'SESSION_NOT_FOUND',
+  PROCESSING_TIMEOUT: 'PROCESSING_TIMEOUT',
+}
+
+// Verifier2検証セッションステータス
+const VERIFIER2_STATUS = {
+  ACTIVE: 'ACTIVE',
+  UNUSED: 'UNUSED',
+  IN_USE: 'IN_USE',
+  VALIDATING_RECEIVED_REQUEST: 'VALIDATING_RECEIVED_REQUEST',
+  PROCESSING_FLOW: 'PROCESSING_FLOW',
+  SUCCESSFUL: 'SUCCESSFUL',
+  FAILED: 'FAILED',
+  EXPIRED: 'EXPIRED',
+}
+
+// Presentation Requestポーリング対象ステータス
+const PRESENTATION_REQUEST_POLLING_TARGET_STATUSES = [
+  PRESENTATION_REQUEST_STATUS.UNPRESENTED,
+  PRESENTATION_REQUEST_STATUS.PRESENTING,
+]
+
+// Verifier2未提示ステータス
+const VERIFIER2_UNPRESENTED_STATUSES = [
+  VERIFIER2_STATUS.ACTIVE,
+  VERIFIER2_STATUS.UNUSED,
+]
+
+// Verifier2提示処理中ステータス
+const VERIFIER2_PRESENTING_STATUSES = [
+  VERIFIER2_STATUS.IN_USE,
+  VERIFIER2_STATUS.VALIDATING_RECEIVED_REQUEST,
+  VERIFIER2_STATUS.PROCESSING_FLOW,
+]
+
+// Verifier2提示完了ステータス
+const VERIFIER2_PRESENTED_STATUSES = [
+  VERIFIER2_STATUS.SUCCESSFUL,
+  VERIFIER2_STATUS.FAILED,
+]
+
+
+PRESENTATION_REQUEST_STATUS,
+PRESENTATION_REQUEST_RESULT,
+PRESENTATION_REQUEST_RESULT_REASON,
+VERIFIER2_STATUS,
+PRESENTATION_REQUEST_POLLING_TARGET_STATUSES,
+VERIFIER2_UNPRESENTED_STATUSES,
+VERIFIER2_PRESENTING_STATUSES,
+VERIFIER2_PRESENTED_STATUSES,
+
+
+
+presentationRequestPollingService.js
+
+const log4js = require('log4js')
+const dayjs = require('dayjs')
+
+const serverConfig = require('../../../config/server.json')
+
+const walletDBService = require('../postgres/walletDBService')
+const verifier2Service = require('../waltid/verifier2Service')
+
+const {
+  PRESENTATION_REQUEST_STATUS,
+  PRESENTATION_REQUEST_RESULT,
+  PRESENTATION_REQUEST_RESULT_REASON,
+  VERIFIER2_STATUS,
+  PRESENTATION_REQUEST_POLLING_TARGET_STATUSES,
+  VERIFIER2_UNPRESENTED_STATUSES,
+  VERIFIER2_PRESENTING_STATUSES,
+  VERIFIER2_PRESENTED_STATUSES,
+} = require('../../constants/credentialConstants')
+
+const logger = log4js.getLogger(
+  'presentationRequestPollingService'
+)
+
+const pollingConfig = serverConfig.presentationRequestPolling
+
+
+
+
