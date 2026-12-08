@@ -1,128 +1,120 @@
 /**
- * Presentation Request URL 詳細レスポンスを生成する
+ * Verification Sessionの有効期限を取得する
  *
- * @param {Object[]} datas DB取得データ
- * @param {string} targetKey targetsに設定する項目名
- * @param {string[]} additionalKeys 追加でレスポンスに含める項目名
- * @returns {Object} Presentation Request URL詳細レスポンス
+ * @param {string} sessionId Verification Session ID
+ * @returns {Promise<number>} Verification Sessionの有効期限（Unixエポックミリ秒）
  */
-const createPresentationRequestUrlInfoResponse = (
-  datas = [],
-  targetKey,
-  additionalKeys = [],
-) => {
-  const targetSet = new Set();
-  const targets = [];
-  let baseInfo = null;
+const getVerificationSessionExpiresAt = async (sessionId) => {
+  // Verification Session情報を取得する
+  const sessionInfo =
+    await verifier2Service.getVerificationSessionInfo(sessionId);
 
-  for (const data of datas) {
-    const {
-      id,
-      groupId,
-      presentationRequestUrl,
-      credentialTypes,
-      vpDefinitionName,
-      vpDefinitionDescription,
-      updateDate,
-      createDate,
-      name,
-    } = data;
+  // Verification Sessionの有効期限を取得する
+  const expirationDate = sessionInfo?.expirationDate;
 
-    const targetValue = data[targetKey];
-
-    // 先頭データから基本情報を生成する
-    if (!baseInfo) {
-      baseInfo = {
-        id,
-        groupId,
-        presentationRequestUrl,
-        credentialTypes,
-        vpDefinitionName,
-        vpDefinitionDescription,
-        updateDate,
-        createDate,
-        name,
-        targets: [],
-      };
-
-      // 追加項目をレスポンス情報に設定する
-      for (const key of additionalKeys) {
-        if (Object.prototype.hasOwnProperty.call(data, key)) {
-          baseInfo[key] = data[key];
-        }
-      }
-    }
-
-    // 重複を除外して対象者情報を取得する
-    if (targetValue && !targetSet.has(targetValue)) {
-      targetSet.add(targetValue);
-      targets.push(targetValue);
-    }
+  if (!expirationDate) {
+    throw new Error("Verification Session の expirationDate が取得できません。");
   }
 
-  // 該当するデータが存在しない場合、空のオブジェクトを返却する
-  if (!baseInfo) {
-    return {};
+  // 有効期限をUnixエポックミリ秒に変換する
+  const expiresAt = convertToUnixMilliseconds(expirationDate);
+
+  // 変換後の有効期限が有効な値であるか確認する
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+    throw new Error("Verification Session の expirationDate が不正です。");
   }
 
-  // 対象者情報をレスポンス情報に設定する
-  baseInfo.targets = targets;
-
-  return baseInfo;
+  return expiresAt;
 };
 
-
 /**
- * Presentation Request URL情報取得 サービス
+ * ID指定Presentation Request URL発行サービス
  *
  * @param {Object} params パラメータ
- * @returns {Object} Presentation Request URL情報取得結果
+ * @returns {Object} Presentation Request URL発行結果
  */
-const getPresentationRequestURLInfo = async (params) => {
-  logger.debug("*** getPresentationRequestURLInfo start ***");
+const issuePresentationRequestURLById = async (params) => {
+  logger.debug("*** issuePresentationRequestURLById start ***");
   logger.debug("params: ", JSON.stringify(params, null, 2));
 
-  const { groupId, requestId } = params;
+  const { groupId, id, userName } = params;
 
   let result = {};
 
   try {
-    let sql = "SELECT ";
-    sql += "a.id, ";
-    sql += "a.group_id, ";
-    sql += "a.presentation_request_url, ";
-    sql += "a.credential_types, ";
-    sql += "a.vp_definition_name, ";
-    sql += "COALESCE(d.description, e.description) AS vp_definition_description, ";
-    sql += "a.create_date, ";
-    sql += "a.update_date, ";
+    // Verifierが存在するか確認する
+    await checkVerifierExists(groupId);
+
+    // Presentation Request URL情報を取得する
+    let sql = "SELECT a.*, ";
     sql += "b.name, ";
     sql += "c.user_id ";
     sql += "FROM presentation_request_url a ";
     sql += "INNER JOIN verifier b ON b.group_id = a.group_id ";
     sql += "INNER JOIN presentation_request_url_user c ON c.request_id = a.id ";
-
-    // テンプレート名及びgroup_idが一致するVP定義を取得する
-    sql += "LEFT JOIN vp_definitions d ";
-    sql += "ON d.name = a.vp_definition_name ";
-    sql += "AND d.group_id = a.group_id ";
-
-    // 同一のgroup_idを持つVP定義が存在しない場合のみ、共通のVP定義を取得する
-    sql += "LEFT JOIN vp_definitions e ";
-    sql += "ON e.name = a.vp_definition_name ";
-    sql += "AND e.group_id = 'all' ";
-    sql += "AND d.id IS NULL ";
-
     sql += "WHERE a.group_id = $1 ";
+    sql += "AND a.presentation_request_url IS NULL ";
     sql += "AND a.id = $2 ";
+    sql += "AND c.user_id = $3 ";
 
-    const values = [groupId, requestId];
+    const { rows } = await walletDBService.walletDBPool.query(sql, [
+      groupId,
+      id,
+      userName,
+    ]);
 
-    const { rows } = await walletDBService.walletDBPool.query(sql, values);
+    if (rows.length === 0) {
+      const error = new Error(`Does not exist. groupId: ${groupId} id: ${id}`);
+      error.code = "InvalidParamsError";
+      error.params = [id];
+
+      throw error;
+    }
+
     const datas = rows.map(mapRow);
+    const data = datas[0];
 
-    // Presentation Request URL詳細レスポンスを生成する
-    result = createPresentationRequestUrlInfoResponse(datas, "userId");
+    // Verification Session作成用リクエストデータを取得する
+    const createSessionParams = JSON.parse(data.vpInfo);
+
+    // Verification Sessionを作成する
+    const verificationSession =
+      await verifier2Service.createVerificationSession(createSessionParams);
+
+    // Verification Session IDを取得する
+    const sessionId = verificationSession.sessionId;
+
+    if (!sessionId) {
+      throw new Error("Verification Session の sessionId が取得できません。");
+    }
+
+    // Presentation Request URLを取得する
+    const requestUrl = verificationSession.bootstrapAuthorizationRequestUrl;
+
+    if (!requestUrl) {
+      throw new Error("bootstrapAuthorizationRequestUrl が取得できません。");
+    }
+
+    // Verification Session情報から有効期限を取得する
+    const presentationRequestExpiresAt =
+      await getVerificationSessionExpiresAt(sessionId);
+
+    // DBへデータ登録
+    await walletDBService.withTransaction(async (client) => {
+      // Presentation Request状態管理テーブル
+      await insertPresentationRequestStatus(client, {
+        sessionId,
+        flow: "individual",
+        requestId: id,
+        groupId,
+        expiresAt: presentationRequestExpiresAt,
+      });
+    });
+
+    result = {
+      url: requestUrl,
+      requestId: id,
+    };
 
     logger.debug("result: ", JSON.stringify(result, null, 2));
 
@@ -132,64 +124,99 @@ const getPresentationRequestURLInfo = async (params) => {
     logger.error("error.stack: ", error.stack);
     throw error;
   } finally {
-    logger.debug("*** getPresentationRequestURLInfo end ***");
+    logger.debug("*** issuePresentationRequestURLById end ***");
   }
 };
 
 /**
- * 組織Presentation Request URL情報取得 サービス
+ * ID指定組織Presentation Request URL発行サービス
  *
  * @param {Object} params パラメータ
- * @returns {Object} 組織Presentation Request URL情報取得結果
+ * @returns {Object} Presentation Request URL発行結果
  */
-const getOrgPresentationRequestURLInfo = async (params) => {
-  logger.debug("*** getOrgPresentationRequestURLInfo start ***");
+const issueOrgPresentationRequestURLById = async (params) => {
+  logger.debug("*** issueOrgPresentationRequestURLById start ***");
   logger.debug("params: ", JSON.stringify(params, null, 2));
 
-  const { groupId, requestId } = params;
+  const { groupId, id, walletDid } = params;
 
   let result = {};
 
   try {
-    let sql = "SELECT ";
-    sql += "a.id, ";
-    sql += "a.group_id, ";
-    sql += "a.presentation_request_url, ";
-    sql += "a.credential_types, ";
-    sql += "a.vp_definition_name, ";
-    sql += "COALESCE(d.description, e.description) AS vp_definition_description, ";
-    sql += "a.issued_by_user_id, ";
-    sql += "a.create_date, ";
-    sql += "a.update_date, ";
+    // Verifierが存在するか確認する
+    await checkVerifierExists(groupId);
+
+    // 組織Presentation Request URL情報を取得する
+    let sql = "SELECT a.*, ";
     sql += "b.name, ";
     sql += "c.org_wallet_did ";
     sql += "FROM org_presentation_request_url a ";
     sql += "INNER JOIN verifier b ON b.group_id = a.group_id ";
-    sql += "INNER JOIN org_presentation_request_url_user c ON c.request_id = a.id ";
-
-    // テンプレート名及びgroup_idが一致するVP定義を取得する
-    sql += "LEFT JOIN vp_definitions d ";
-    sql += "ON d.name = a.vp_definition_name ";
-    sql += "AND d.group_id = a.group_id ";
-
-    // 同一のgroup_idを持つVP定義が存在しない場合のみ、共通のVP定義を取得する
-    sql += "LEFT JOIN vp_definitions e ";
-    sql += "ON e.name = a.vp_definition_name ";
-    sql += "AND e.group_id = 'all' ";
-    sql += "AND d.id IS NULL ";
-
+    sql +=
+      "INNER JOIN org_presentation_request_url_user c ON c.request_id = a.id ";
     sql += "WHERE a.group_id = $1 ";
+    sql += "AND a.presentation_request_url IS NULL ";
     sql += "AND a.id = $2 ";
+    sql += "AND c.org_wallet_did = $3 ";
 
-    const values = [groupId, requestId];
-
-    const { rows } = await walletDBService.walletDBPool.query(sql, values);
-    const datas = rows.map(mapRow);
-
-    // Presentation Request URL詳細レスポンスを生成する
-    result = createPresentationRequestUrlInfoResponse(datas, "orgWalletDid", [
-      "issuedByUserId",
+    const { rows } = await walletDBService.walletDBPool.query(sql, [
+      groupId,
+      id,
+      walletDid,
     ]);
+
+    if (rows.length === 0) {
+      const error = new Error(`Does not exist. groupId: ${groupId} id: ${id}`);
+      error.code = "InvalidParamsError";
+      error.params = [id];
+
+      throw error;
+    }
+
+    const datas = rows.map(mapRow);
+    const data = datas[0];
+
+    // Verification Session作成用リクエストデータを取得する
+    const createSessionParams = JSON.parse(data.vpInfo);
+
+    // Verification Sessionを作成する
+    const verificationSession =
+      await verifier2Service.createVerificationSession(createSessionParams);
+
+    // Verification Session IDを取得する
+    const sessionId = verificationSession.sessionId;
+
+    if (!sessionId) {
+      throw new Error("Verification Session の sessionId が取得できません。");
+    }
+
+    // Presentation Request URLを取得する
+    const requestUrl = verificationSession.bootstrapAuthorizationRequestUrl;
+
+    if (!requestUrl) {
+      throw new Error("bootstrapAuthorizationRequestUrl が取得できません。");
+    }
+
+    // Verification Session情報から有効期限を取得する
+    const presentationRequestExpiresAt =
+      await getVerificationSessionExpiresAt(sessionId);
+
+    // DBへデータ登録
+    await walletDBService.withTransaction(async (client) => {
+      // Presentation Request状態管理テーブル
+      await insertPresentationRequestStatus(client, {
+        sessionId,
+        flow: "org",
+        requestId: id,
+        groupId,
+        expiresAt: presentationRequestExpiresAt,
+      });
+    });
+
+    result = {
+      url: requestUrl,
+      requestId: id,
+    };
 
     logger.debug("result: ", JSON.stringify(result, null, 2));
 
@@ -199,6 +226,6 @@ const getOrgPresentationRequestURLInfo = async (params) => {
     logger.error("error.stack: ", error.stack);
     throw error;
   } finally {
-    logger.debug("*** getOrgPresentationRequestURLInfo end ***");
+    logger.debug("*** issueOrgPresentationRequestURLById end ***");
   }
 };
