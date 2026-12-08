@@ -1,15 +1,90 @@
--- * VP管理テーブル変更
+// state：ポーリング対象のsession_id（Verification Session ID）
 
--- 既存の主キー制約を削除する
-ALTER TABLE vp DROP CONSTRAINT vp_pkey;
+/**
+ * VP検証結果登録情報を生成する
+ *
+ * @param {Object} target ポーリング対象
+ * @param {Object} sessionInfo Verification Session情報
+ * @returns {Object} VP検証結果登録情報
+ */
+const createVpVerificationResultData = (
+  target,
+  sessionInfo
+) => {
+  const vpToken = sessionInfo.presented_raw_data?.vpToken
 
--- vp_tokenのNOT NULL制約を解除する
-ALTER TABLE vp ALTER COLUMN vp_token DROP NOT NULL;
-ALTER TABLE vp ALTER COLUMN vp_token SET DEFAULT NULL;
+  return {
+    group_id: target.groupId,
 
--- user_idのNOT NULL制約を解除する
-ALTER TABLE vp ALTER COLUMN user_id DROP NOT NULL;
-ALTER TABLE vp ALTER COLUMN user_id SET DEFAULT NULL;
+    // stateにはVerification Session IDを設定する
+    state: target.sessionId,
 
--- stateを主キーとして設定する
-ALTER TABLE vp ADD PRIMARY KEY (state);
+    // VP Tokenが存在しない場合はSQLのNULLを設定する
+    vp_token: vpToken === undefined || vpToken === null
+      ? null
+      : JSON.stringify(vpToken),
+
+    verify_result: JSON.stringify(
+      createVerificationResultData(sessionInfo)
+    )
+  }
+}
+
+
+/**
+ * VP検証結果を保存する
+ *
+ * @param {Object} client DBクライアント
+ * @param {Object} vpData VP検証結果登録情報
+ */
+const saveVpVerificationResult = async (
+  client,
+  vpData
+) => {
+  const sql = `
+    INSERT INTO vp (
+      group_id,
+      state,
+      vp_token,
+      verify_result,
+      user_id,
+      create_date,
+      update_date
+    )
+    VALUES (
+      $1,
+      $2,
+      $3,
+      $4,
+      NULL,
+      clock_timestamp(),
+      clock_timestamp()
+    )
+    ON CONFLICT (state)
+    DO UPDATE SET
+      vp_token = EXCLUDED.vp_token,
+      verify_result = EXCLUDED.verify_result,
+      user_id = NULL,
+      update_date = clock_timestamp()
+    WHERE
+      vp.group_id = EXCLUDED.group_id
+    RETURNING state
+  `
+
+  const values = [
+    vpData.group_id,
+    vpData.state,
+    vpData.vp_token,
+    vpData.verify_result
+  ]
+
+  const result = await walletDBService._query(
+    client,
+    sql,
+    values
+  )
+
+  if (result.rowCount !== 1) {
+    throw new Error('Failed to save VP verification result.')
+  }
+}
