@@ -1,311 +1,380 @@
-const log4js = require("log4js");
-const { WALTID_FORMAT_TYPES } = require("../../constants");
-
-const logger = log4js.getLogger("verificationPolicyService");
-
-// VC Policy種別
-const VC_POLICY_TYPES = {
-  SIGNATURE: "signature",
-  EXPIRATION: "expiration",
-  NOT_BEFORE: "not-before",
-  CREDENTIAL_STATUS: "credential-status",
-  VCT_INTEGRITY: "vct-integrity",
-};
-
-// VP Policy種別
-const VP_POLICY_TYPES = {
-  AUDIENCE_CHECK: "audience-check",
-  NONCE_CHECK: "nonce-check",
-  ENVELOPE_SIGNATURE: "envelope_signature",
-  KB_JWT_SIGNATURE: "kb-jwt_signature",
-  SD_HASH_CHECK: "sd_hash-check",
-};
-
-// Credential Statusの種別
-const CREDENTIAL_STATUS_DISCRIMINATOR = {
-  W3C_LIST: "w3c-list",
-};
-
 /**
- * Object型であるかチェックする
+ * VP情報からテンプレートの説明を取得する
  *
- * @param {*} value チェック対象
- * @returns {boolean} チェック結果
+ * @param {string|Object|null} vpInfo VP情報
+ * @returns {string|null} テンプレートの説明
  */
-const isObject = (value) => {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value)
-  );
-};
-
-/**
- * 引数が指定されていないことをチェックする
- *
- * @param {*} argument Policy引数
- * @returns {boolean} チェック結果
- */
-const validateNoArgument = (argument) => {
-  return argument === undefined;
-};
-
-/**
- * credential-statusの引数をチェックする
- *
- * @param {Object} argument Policy引数
- * @returns {boolean} チェック結果
- */
-const validateCredentialStatusArgument = (argument) => {
-  if (!isObject(argument)) {
-    return false;
+const getTemplateDescription = (vpInfo) => {
+  if (!vpInfo) {
+    return null;
   }
 
-  // TODO: Verifier2がサポートするdiscriminator及び
-  // credential-statusの引数仕様について確認中
-  if (
-    argument.discriminator !==
-      CREDENTIAL_STATUS_DISCRIMINATOR.W3C_LIST ||
-    !Array.isArray(argument.list) ||
-    argument.list.length === 0
-  ) {
-    return false;
+  // VP情報をJSONオブジェクトに変換する
+  const data =
+    typeof vpInfo === "string" ? JSON.parse(vpInfo) : vpInfo;
+
+  // TODO: vp_infoに保存するJSONデータの構造について確認中
+  return data?.template?.description ?? null;
+};
+
+/**
+ * Presentation Request URL基本レスポンスを生成する
+ *
+ * @param {Object} data DB取得データ
+ * @returns {Object} Presentation Request URL基本レスポンス
+ */
+const createPresentationRequestUrlBaseResponse = (data) => {
+  const {
+    id,
+    groupId,
+    presentationRequestUrl,
+    vpDefinitionName,
+    vpInfo,
+    updateDate,
+    createDate,
+    name,
+  } = data;
+
+  return {
+    id,
+    groupId,
+    presentationRequestUrl,
+    templateName: vpDefinitionName,
+    templateDescription: getTemplateDescription(vpInfo),
+    updateDate,
+    createDate,
+    name,
+    targets: [],
+  };
+};
+
+/**
+ * Presentation Request URL一覧レスポンスを生成する
+ *
+ * @param {Object[]} datas DB取得データ
+ * @param {string} targetKey targetsに設定する項目名
+ * @returns {Object[]} Presentation Request URL一覧レスポンス
+ */
+const createPresentationRequestUrlListResponse = (
+  datas = [],
+  targetKey,
+) => {
+  const tempObj = new Map();
+
+  for (const data of datas) {
+    const { id } = data;
+    const targetValue = data[targetKey];
+
+    // リクエストID単位で基本情報を生成する
+    if (!tempObj.has(id)) {
+      const baseInfo = createPresentationRequestUrlBaseResponse(data);
+
+      baseInfo._targetSet = new Set();
+
+      tempObj.set(id, baseInfo);
+    }
+
+    const obj = tempObj.get(id);
+
+    // NULL、空文字及び重複する対象者情報を除外する
+    if (
+      typeof targetValue === "string" &&
+      targetValue.trim() !== "" &&
+      !obj._targetSet.has(targetValue)
+    ) {
+      obj._targetSet.add(targetValue);
+      obj.targets.push(targetValue);
+    }
   }
 
-  // Credential Status Listの内容をチェックする
-  return argument.list.every((item) => {
-    return (
-      isObject(item) &&
-      Number.isSafeInteger(item.value) &&
-      item.value >= 0 &&
-      typeof item.purpose === "string" &&
-      item.purpose.trim() !== "" &&
-      typeof item.type === "string" &&
-      item.type.trim() !== ""
-    );
+  // 内部管理用項目を削除し、一覧レスポンスを生成する
+  const list = Array.from(tempObj.values()).map((item) => {
+    delete item._targetSet;
+    return item;
   });
-};
 
-// VC Policyの妥当性チェック定義
-// TODO: Verifier2がサポートする全VC Policy名及び引数仕様について確認中
-const VC_POLICY_VALIDATORS = {
-  [VC_POLICY_TYPES.SIGNATURE]: {
-    validateArgument: validateNoArgument,
-  },
-  [VC_POLICY_TYPES.EXPIRATION]: {
-    validateArgument: validateNoArgument,
-  },
-  [VC_POLICY_TYPES.NOT_BEFORE]: {
-    validateArgument: validateNoArgument,
-  },
-  [VC_POLICY_TYPES.CREDENTIAL_STATUS]: {
-    validateArgument: validateCredentialStatusArgument,
-  },
-  [VC_POLICY_TYPES.VCT_INTEGRITY]: {
-    formats: [
-      WALTID_FORMAT_TYPES.SD_JWT_VC,
-    ],
-    validateArgument: validateNoArgument,
-  },
-};
-
-// VP Policyの妥当性チェック定義
-// TODO: Verifier2がサポートする全VP Policy名について確認中
-const SUPPORTED_VP_POLICIES = {
-  [WALTID_FORMAT_TYPES.JWT_VC_JSON]: [
-    VP_POLICY_TYPES.AUDIENCE_CHECK,
-    VP_POLICY_TYPES.NONCE_CHECK,
-    VP_POLICY_TYPES.ENVELOPE_SIGNATURE,
-  ],
-  [WALTID_FORMAT_TYPES.SD_JWT_VC]: [
-    VP_POLICY_TYPES.AUDIENCE_CHECK,
-    VP_POLICY_TYPES.NONCE_CHECK,
-    VP_POLICY_TYPES.KB_JWT_SIGNATURE,
-    VP_POLICY_TYPES.SD_HASH_CHECK,
-  ],
+  return list;
 };
 
 /**
- * 証明書フォーマットの妥当性をチェックする
+ * Presentation Request URL詳細レスポンスを生成する
  *
- * @param {string} format 証明書フォーマット
+ * @param {Object[]} datas DB取得データ
+ * @param {string} targetKey targetsに設定する項目名
+ * @returns {Object} Presentation Request URL詳細レスポンス
  */
-const validateCredentialFormat = (format) => {
-  if (!Object.values(WALTID_FORMAT_TYPES).includes(format)) {
-    throw new Error(
-      `Unsupported credential format: ${format}`,
-    );
-  }
-};
+const createPresentationRequestUrlInfoResponse = (
+  datas = [],
+  targetKey,
+) => {
+  const targetSet = new Set();
+  const targets = [];
+  let baseInfo = null;
 
-/**
- * VC Policy一覧の妥当性をチェックする
- *
- * @param {Object[]} policies Policy一覧
- * @param {string} path 設定項目名
- * @param {string} [format] 証明書フォーマット
- */
-const validateVcPolicies = (policies, path, format) => {
-  // Policy一覧のデータ構造をチェックする
-  if (!Array.isArray(policies)) {
-    throw new Error(
-      `Invalid policy configuration: ${path}`,
-    );
-  }
+  for (const data of datas) {
+    const targetValue = data[targetKey];
 
-  for (const policy of policies) {
-    // Policyのデータ構造をチェックする
+    // 先頭データから基本情報を生成する
+    if (!baseInfo) {
+      baseInfo = createPresentationRequestUrlBaseResponse(data);
+    }
+
+    // NULL、空文字及び重複する対象者情報を除外する
     if (
-      !isObject(policy) ||
-      typeof policy.policy !== "string"
+      typeof targetValue === "string" &&
+      targetValue.trim() !== "" &&
+      !targetSet.has(targetValue)
     ) {
-      throw new Error(
-        `Invalid policy configuration: ${path}`,
-      );
-    }
-
-    // Policy名をチェックする
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        VC_POLICY_VALIDATORS,
-        policy.policy,
-      )
-    ) {
-      throw new Error(
-        `Unsupported policy: ${path}.${policy.policy}`,
-      );
-    }
-
-    const validator = VC_POLICY_VALIDATORS[policy.policy];
-
-    // Policyに対応する証明書フォーマットをチェックする
-    if (
-      validator.formats &&
-      !validator.formats.includes(format)
-    ) {
-      throw new Error(
-        `Invalid policy format: ${path}.${policy.policy}`,
-      );
-    }
-
-    // Policyの引数をチェックする
-    if (!validator.validateArgument(policy.argument)) {
-      throw new Error(
-        `Invalid policy argument: ${path}.${policy.policy}`,
-      );
+      targetSet.add(targetValue);
+      targets.push(targetValue);
     }
   }
+
+  // 該当するデータが存在しない場合、空のオブジェクトを返却する
+  if (!baseInfo) {
+    return {};
+  }
+
+  // 対象者情報をレスポンス情報に設定する
+  baseInfo.targets = targets;
+
+  return baseInfo;
 };
 
 /**
- * VP Policy一覧の妥当性をチェックする
+ * Presentation Request URL一覧取得サービス
  *
- * @param {string[]} policies Policy一覧
- * @param {string} format 証明書フォーマット
+ * @param {Object} params パラメータ
+ * @returns {Object} Presentation Request URL一覧取得結果
  */
-const validateVpPolicies = (policies, format) => {
-  // 証明書フォーマットをチェックする
-  validateCredentialFormat(format);
+const listPresentationRequestURLs = async (params) => {
+  logger.debug("*** listPresentationRequestURLs start ***");
+  logger.debug("params: ", JSON.stringify(params, null, 2));
 
-  // Policy一覧のデータ構造をチェックする
-  if (!Array.isArray(policies)) {
-    throw new Error(
-      `Invalid vp_policies configuration: ${format}`,
-    );
-  }
+  const { realmName, kcUser, groupId } = params;
 
-  // 証明書フォーマットに対応するPolicy一覧を取得する
-  const supportedPolicies = (
-    SUPPORTED_VP_POLICIES[format] || []
-  ).map((policy) => `${format}/${policy}`);
-
-  // Policy名をチェックする
-  for (const policy of policies) {
-    if (!supportedPolicies.includes(policy)) {
-      throw new Error(
-        `Unsupported VP policy: ${format}.${policy}`,
-      );
-    }
-  }
-};
-
-/**
- * 標準の検証ルール設定の妥当性をチェックする
- *
- * @param {Object} config 標準の検証ルール設定
- */
-const validateStandardVerificationPolicies = (config) => {
-  logger.debug(
-    "*** validateStandardVerificationPolicies start ***",
-  );
+  let result = {};
 
   try {
-    // 設定ファイルのデータ構造をチェックする
-    if (!isObject(config)) {
-      throw new Error(
-        "Invalid verificationPolicies configuration.",
-      );
+    const values = [groupId];
+
+    let sql = "SELECT ";
+    sql += "a.id, ";
+    sql += "a.group_id, ";
+    sql += "a.presentation_request_url, ";
+    sql += "a.vp_definition_name, ";
+    sql += "a.vp_info, ";
+    sql += "a.create_date, ";
+    sql += "a.update_date, ";
+    sql += "b.name, ";
+    sql += "c.user_id ";
+    sql += "FROM presentation_request_url a ";
+    sql += "INNER JOIN verifier b ON b.group_id = a.group_id ";
+    sql += "INNER JOIN presentation_request_url_user c ON c.request_id = a.id ";
+    sql += "WHERE a.group_id = $1 ";
+
+    // Presentation Request URLの有効期限を確認する
+    sql += "AND ( ";
+    sql += "a.presentation_request_url IS NULL ";
+    sql += "OR a.presentation_request_expires_at IS NULL ";
+    sql +=
+      "OR a.presentation_request_expires_at > (EXTRACT(EPOCH FROM NOW()) * 1000) ";
+    sql += ") ";
+
+    // 個人Realmの場合はログインIDで絞り込む
+    if (realmName === keycloak.allowedRealms.individual) {
+      sql += "AND c.user_id = $2 ";
+      values.push(kcUser.preferred_username);
     }
 
-    const {
-      vc_policies: vcPolicies,
-      specific_vc_policies: specificVcPolicies,
-      vp_policies: vpPolicies,
-    } = config;
+    sql += "ORDER BY a.create_date DESC ";
 
-    // 標準VC Policyをチェックする
-    validateVcPolicies(vcPolicies, "vc_policies");
+    const { rows } = await walletDBService.walletDBPool.query(sql, values);
+    const datas = rows.map(mapRow);
 
-    // 標準VC個別Policyのデータ構造をチェックする
-    if (!isObject(specificVcPolicies)) {
-      throw new Error(
-        "Invalid specific_vc_policies configuration.",
-      );
-    }
+    // Presentation Request URL一覧レスポンスを生成する
+    const list = createPresentationRequestUrlListResponse(datas, "userId");
 
-    // 標準VC個別Policyをチェックする
-    for (const [format, policies] of Object.entries(
-      specificVcPolicies,
-    )) {
-      // 証明書フォーマットをチェックする
-      validateCredentialFormat(format);
+    result = { list: list };
 
-      // 証明書フォーマットに対応するVC個別Policyをチェックする
-      validateVcPolicies(
-        policies,
-        `specific_vc_policies.${format}`,
-        format,
-      );
-    }
+    logger.debug("result: ", JSON.stringify(result, null, 2));
 
-    // 標準VP Policyのデータ構造をチェックする
-    if (!isObject(vpPolicies)) {
-      throw new Error(
-        "Invalid vp_policies configuration.",
-      );
-    }
-
-    // 標準VP Policyをチェックする
-    for (const [format, policies] of Object.entries(
-      vpPolicies,
-    )) {
-      validateVpPolicies(policies, format);
-    }
-
-    logger.info(
-      "Standard verification policy configuration is valid.",
-    );
+    return result;
   } catch (error) {
     logger.error("error.message: ", error.message);
     logger.error("error.stack: ", error.stack);
     throw error;
   } finally {
-    logger.debug(
-      "*** validateStandardVerificationPolicies end ***",
-    );
+    logger.debug("*** listPresentationRequestURLs end ***");
   }
 };
 
-module.exports = {
-  validateStandardVerificationPolicies,
+/**
+ * Presentation Request URL情報取得サービス
+ *
+ * @param {Object} params パラメータ
+ * @returns {Object} Presentation Request URL情報取得結果
+ */
+const getPresentationRequestURLInfo = async (params) => {
+  logger.debug("*** getPresentationRequestURLInfo start ***");
+  logger.debug("params: ", JSON.stringify(params, null, 2));
+
+  const { groupId, requestId } = params;
+
+  let result = {};
+
+  try {
+    let sql = "SELECT ";
+    sql += "a.id, ";
+    sql += "a.group_id, ";
+    sql += "a.presentation_request_url, ";
+    sql += "a.vp_definition_name, ";
+    sql += "a.vp_info, ";
+    sql += "a.create_date, ";
+    sql += "a.update_date, ";
+    sql += "b.name, ";
+    sql += "c.user_id ";
+    sql += "FROM presentation_request_url a ";
+    sql += "INNER JOIN verifier b ON b.group_id = a.group_id ";
+    sql += "INNER JOIN presentation_request_url_user c ON c.request_id = a.id ";
+    sql += "WHERE a.group_id = $1 ";
+    sql += "AND a.id = $2 ";
+
+    const values = [groupId, requestId];
+
+    const { rows } = await walletDBService.walletDBPool.query(sql, values);
+    const datas = rows.map(mapRow);
+
+    // Presentation Request URL詳細レスポンスを生成する
+    result = createPresentationRequestUrlInfoResponse(datas, "userId");
+
+    logger.debug("result: ", JSON.stringify(result, null, 2));
+
+    return result;
+  } catch (error) {
+    logger.error("error.message: ", error.message);
+    logger.error("error.stack: ", error.stack);
+    throw error;
+  } finally {
+    logger.debug("*** getPresentationRequestURLInfo end ***");
+  }
+};
+
+/**
+ * 組織Presentation Request URL一覧取得サービス
+ *
+ * @param {Object} params パラメータ
+ * @returns {Object} 組織Presentation Request URL一覧取得結果
+ */
+const listOrgPresentationRequestURLs = async (params) => {
+  logger.debug("*** listOrgPresentationRequestURLs start ***");
+  logger.debug("params: ", JSON.stringify(params, null, 2));
+
+  const { groupId, kcUser } = params;
+
+  let result = {};
+
+  try {
+    const values = [groupId, kcUser.preferred_username];
+
+    let sql = "SELECT ";
+    sql += "a.id, ";
+    sql += "a.group_id, ";
+    sql += "a.presentation_request_url, ";
+    sql += "a.vp_definition_name, ";
+    sql += "a.vp_info, ";
+    sql += "a.create_date, ";
+    sql += "a.update_date, ";
+    sql += "b.name, ";
+    sql += "c.org_wallet_did ";
+    sql += "FROM org_presentation_request_url a ";
+    sql += "INNER JOIN verifier b ON b.group_id = a.group_id ";
+    sql +=
+      "INNER JOIN org_presentation_request_url_user c ON c.request_id = a.id ";
+    sql += "WHERE a.group_id = $1 ";
+
+    // Presentation Request URLの有効期限を確認する
+    sql += "AND ( ";
+    sql += "a.presentation_request_url IS NULL ";
+    sql += "OR a.presentation_request_expires_at IS NULL ";
+    sql +=
+      "OR a.presentation_request_expires_at > (EXTRACT(EPOCH FROM NOW()) * 1000) ";
+    sql += ") ";
+
+    // 発行者のログインIDで絞り込む
+    // TODO: issued_by_user_idの変更に伴う既存データの移行対応について確認中
+    sql += "AND a.issued_by_user_id = $2 ";
+
+    sql += "ORDER BY a.create_date DESC ";
+
+    const { rows } = await walletDBService.walletDBPool.query(sql, values);
+    const datas = rows.map(mapRow);
+
+    // Presentation Request URL一覧レスポンスを生成する
+    const list = createPresentationRequestUrlListResponse(datas, "orgWalletDid");
+
+    result = { list: list };
+
+    logger.debug("result: ", JSON.stringify(result, null, 2));
+
+    return result;
+  } catch (error) {
+    logger.error("error.message: ", error.message);
+    logger.error("error.stack: ", error.stack);
+    throw error;
+  } finally {
+    logger.debug("*** listOrgPresentationRequestURLs end ***");
+  }
+};
+
+/**
+ * 組織Presentation Request URL情報取得サービス
+ *
+ * @param {Object} params パラメータ
+ * @returns {Object} 組織Presentation Request URL情報取得結果
+ */
+const getOrgPresentationRequestURLInfo = async (params) => {
+  logger.debug("*** getOrgPresentationRequestURLInfo start ***");
+  logger.debug("params: ", JSON.stringify(params, null, 2));
+
+  const { groupId, requestId } = params;
+
+  let result = {};
+
+  try {
+    let sql = "SELECT ";
+    sql += "a.id, ";
+    sql += "a.group_id, ";
+    sql += "a.presentation_request_url, ";
+    sql += "a.vp_definition_name, ";
+    sql += "a.vp_info, ";
+    sql += "a.create_date, ";
+    sql += "a.update_date, ";
+    sql += "b.name, ";
+    sql += "c.org_wallet_did ";
+    sql += "FROM org_presentation_request_url a ";
+    sql += "INNER JOIN verifier b ON b.group_id = a.group_id ";
+    sql +=
+      "INNER JOIN org_presentation_request_url_user c ON c.request_id = a.id ";
+    sql += "WHERE a.group_id = $1 ";
+    sql += "AND a.id = $2 ";
+
+    const values = [groupId, requestId];
+
+    const { rows } = await walletDBService.walletDBPool.query(sql, values);
+    const datas = rows.map(mapRow);
+
+    // Presentation Request URL詳細レスポンスを生成する
+    result = createPresentationRequestUrlInfoResponse(datas, "orgWalletDid");
+
+    logger.debug("result: ", JSON.stringify(result, null, 2));
+
+    return result;
+  } catch (error) {
+    logger.error("error.message: ", error.message);
+    logger.error("error.stack: ", error.stack);
+    throw error;
+  } finally {
+    logger.debug("*** getOrgPresentationRequestURLInfo end ***");
+  }
 };
