@@ -1185,6 +1185,7 @@ const issuePresentationRequestURLById = async (params) => {
 
 vp_infoには、Verification Session作成用リクエストデータに加え、テンプレートID、名称、説明及び有効期間（秒）を保存する認識でよろしいでしょうか。
 保存形式として、以下のJSON形式を想定しています。
+なお、管理者による登録時はexpiration_dateを保存せず、ID指定発行時に有効期間（秒）から算出し、Verification Session作成用リクエストデータにのみ設定する想定です。
 例：
 {
   "template": {
