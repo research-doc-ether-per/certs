@@ -1,80 +1,140 @@
+const log4js = require("log4js");
+const { WALTID_FORMAT_TYPES } = require("../../constants");
+
+const logger = log4js.getLogger("verificationPolicyService");
+
+// VC Policy種別
+const VC_POLICY_TYPES = {
+  SIGNATURE: "signature",
+  EXPIRATION: "expiration",
+  NOT_BEFORE: "not-before",
+  CREDENTIAL_STATUS: "credential-status",
+  VCT_INTEGRITY: "vct-integrity",
+};
+
+// VP Policy種別
+const VP_POLICY_TYPES = {
+  AUDIENCE_CHECK: "audience-check",
+  NONCE_CHECK: "nonce-check",
+  ENVELOPE_SIGNATURE: "envelope_signature",
+  KB_JWT_SIGNATURE: "kb-jwt_signature",
+  SD_HASH_CHECK: "sd_hash-check",
+};
+
+// Credential Statusの種別
+const CREDENTIAL_STATUS_DISCRIMINATOR = {
+  W3C_LIST: "w3c-list",
+};
+
 /**
- * 提示リクエスト状態情報を登録する
+ * Object型であるかチェックする
  *
- * @param {Object} client DBクライアント
- * @param {Object} params パラメータ
- * @param {string} params.sessionId 検証セッションID
- * @param {string} params.flow 種別
- * @param {string} params.requestId リクエストID
- * @param {string} params.groupId グループID
- * @param {number} params.expiresAt 有効期限（Unixエポックミリ秒）
- * @param {string} [params.targetId] 対象者（ID指定発行時のみ指定する）
- * @param {string} [params.previewSessionId] 使い捨てのセッションID（ID指定発行時のみ指定する）
- * @returns {Promise<Object>} 登録結果
+ * @param {*} value チェック対象
+ * @returns {boolean} チェック結果
  */
-const insertPresentationRequestStatus = async (client, params) => {
-  const {
-    sessionId,
-    flow,
-    requestId,
-    groupId,
-    expiresAt,
-    targetId,
-    previewSessionId,
-  } = params;
+const isObject = (value) => {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  );
+};
 
-  try {
-    // 登録情報を生成する
-    const insertData = {
-      session_id: sessionId,
-      flow,
-      request_id: requestId,
-      group_id: groupId,
-      expires_at: expiresAt,
-    };
+/**
+ * 引数が指定されていないことをチェックする
+ *
+ * @param {*} argument Policy引数
+ * @returns {boolean} チェック結果
+ */
+const validateNoArgument = (argument) => {
+  return argument === undefined;
+};
 
-    // 対象者及び使い捨てのセッションIDの指定有無を確認する
-    const hasTargetId = targetId !== undefined && targetId !== null;
-    const hasPreviewSessionId =
-      previewSessionId !== undefined && previewSessionId !== null;
+/**
+ * credential-statusの引数をチェックする
+ *
+ * @param {Object} argument Policy引数
+ * @returns {boolean} チェック結果
+ */
+const validateCredentialStatusArgument = (argument) => {
+  if (!isObject(argument)) {
+    return false;
+  }
 
-    // ID指定発行用の情報が両方指定されていることを確認する
-    if (hasTargetId !== hasPreviewSessionId) {
-      throw new Error(
-        "targetId and previewSessionId must be specified together.",
-      );
-    }
+  // TODO: Verifier2がサポートするdiscriminator及び
+  // credential-statusの引数仕様について確認中
+  if (
+    argument.discriminator !==
+      CREDENTIAL_STATUS_DISCRIMINATOR.W3C_LIST ||
+    !Array.isArray(argument.list) ||
+    argument.list.length === 0
+  ) {
+    return false;
+  }
 
-    // ID指定発行の場合のみ対象者及び使い捨てのセッションIDを設定する
-    if (hasPreviewSessionId) {
-      insertData.target_id = targetId;
-      insertData.preview_session_id = previewSessionId;
-    }
-
-    // 提示リクエスト状態テーブルに登録する
-    return await walletDBService._insert(
-      client,
-      "presentation_request_status",
-      insertData,
+  // Credential Status Listの内容をチェックする
+  return argument.list.every((item) => {
+    return (
+      isObject(item) &&
+      Number.isSafeInteger(item.value) &&
+      item.value >= 0 &&
+      typeof item.purpose === "string" &&
+      item.purpose.trim() !== "" &&
+      typeof item.type === "string" &&
+      item.type.trim() !== ""
     );
-  } catch (error) {
-    // ID指定発行時に使い捨てのセッションIDの一意制約に違反した場合
-    if (
-      previewSessionId !== undefined &&
-      previewSessionId !== null &&
-      error.code === "23505" &&
-      error.constraint === "uq_prs_preview_session"
-    ) {
-      const customError = new Error(
-        `Presentation is already in progress. previewSessionId: ${previewSessionId}`,
-      );
+  });
+};
 
-      customError.code = "PresentationAlreadyInProgressError";
+// VC Policyの妥当性チェック定義
+// TODO: Verifier2がサポートする全VC Policy名及び引数仕様について確認中
+const VC_POLICY_VALIDATORS = {
+  [VC_POLICY_TYPES.SIGNATURE]: {
+    validateArgument: validateNoArgument,
+  },
+  [VC_POLICY_TYPES.EXPIRATION]: {
+    validateArgument: validateNoArgument,
+  },
+  [VC_POLICY_TYPES.NOT_BEFORE]: {
+    validateArgument: validateNoArgument,
+  },
+  [VC_POLICY_TYPES.CREDENTIAL_STATUS]: {
+    validateArgument: validateCredentialStatusArgument,
+  },
+  [VC_POLICY_TYPES.VCT_INTEGRITY]: {
+    formats: [
+      WALTID_FORMAT_TYPES.SD_JWT_VC,
+    ],
+    validateArgument: validateNoArgument,
+  },
+};
 
-      throw customError;
-    }
+// VP Policyの妥当性チェック定義
+// TODO: Verifier2がサポートする全VP Policy名について確認中
+const SUPPORTED_VP_POLICIES = {
+  [WALTID_FORMAT_TYPES.JWT_VC_JSON]: [
+    VP_POLICY_TYPES.AUDIENCE_CHECK,
+    VP_POLICY_TYPES.NONCE_CHECK,
+    VP_POLICY_TYPES.ENVELOPE_SIGNATURE,
+  ],
+  [WALTID_FORMAT_TYPES.SD_JWT_VC]: [
+    VP_POLICY_TYPES.AUDIENCE_CHECK,
+    VP_POLICY_TYPES.NONCE_CHECK,
+    VP_POLICY_TYPES.KB_JWT_SIGNATURE,
+    VP_POLICY_TYPES.SD_HASH_CHECK,
+  ],
+};
 
-    throw error;
+/**
+ * 証明書フォーマットの妥当性をチェックする
+ *
+ * @param {string} format 証明書フォーマット
+ */
+const validateCredentialFormat = (format) => {
+  if (!Object.values(WALTID_FORMAT_TYPES).includes(format)) {
+    throw new Error(
+      `Unsupported credential format: ${format}`,
+    );
   }
 };
 
@@ -86,6 +146,7 @@ const insertPresentationRequestStatus = async (client, params) => {
  * @param {string} [format] 証明書フォーマット
  */
 const validateVcPolicies = (policies, path, format) => {
+  // Policy一覧のデータ構造をチェックする
   if (!Array.isArray(policies)) {
     throw new Error(
       `Invalid policy configuration: ${path}`,
@@ -115,10 +176,12 @@ const validateVcPolicies = (policies, path, format) => {
       );
     }
 
-    // vct-integrityはSD-JWTのVC個別Policyにのみ設定可能とする
+    const validator = VC_POLICY_VALIDATORS[policy.policy];
+
+    // Policyに対応する証明書フォーマットをチェックする
     if (
-      policy.policy === "vct-integrity" &&
-      format !== "dc+sd-jwt"
+      validator.formats &&
+      !validator.formats.includes(format)
     ) {
       throw new Error(
         `Invalid policy format: ${path}.${policy.policy}`,
@@ -126,11 +189,41 @@ const validateVcPolicies = (policies, path, format) => {
     }
 
     // Policyの引数をチェックする
-    const validator = VC_POLICY_VALIDATORS[policy.policy];
-
-    if (!validator(policy.argument)) {
+    if (!validator.validateArgument(policy.argument)) {
       throw new Error(
         `Invalid policy argument: ${path}.${policy.policy}`,
+      );
+    }
+  }
+};
+
+/**
+ * VP Policy一覧の妥当性をチェックする
+ *
+ * @param {string[]} policies Policy一覧
+ * @param {string} format 証明書フォーマット
+ */
+const validateVpPolicies = (policies, format) => {
+  // 証明書フォーマットをチェックする
+  validateCredentialFormat(format);
+
+  // Policy一覧のデータ構造をチェックする
+  if (!Array.isArray(policies)) {
+    throw new Error(
+      `Invalid vp_policies configuration: ${format}`,
+    );
+  }
+
+  // 証明書フォーマットに対応するPolicy一覧を取得する
+  const supportedPolicies = (
+    SUPPORTED_VP_POLICIES[format] || []
+  ).map((policy) => `${format}/${policy}`);
+
+  // Policy名をチェックする
+  for (const policy of policies) {
+    if (!supportedPolicies.includes(policy)) {
+      throw new Error(
+        `Unsupported VP policy: ${format}.${policy}`,
       );
     }
   }
@@ -147,6 +240,7 @@ const validateStandardVerificationPolicies = (config) => {
   );
 
   try {
+    // 設定ファイルのデータ構造をチェックする
     if (!isObject(config)) {
       throw new Error(
         "Invalid verificationPolicies configuration.",
@@ -162,29 +256,21 @@ const validateStandardVerificationPolicies = (config) => {
     // 標準VC Policyをチェックする
     validateVcPolicies(vcPolicies, "vc_policies");
 
-    // 標準VC個別Policyをチェックする
+    // 標準VC個別Policyのデータ構造をチェックする
     if (!isObject(specificVcPolicies)) {
       throw new Error(
         "Invalid specific_vc_policies configuration.",
       );
     }
 
+    // 標準VC個別Policyをチェックする
     for (const [format, policies] of Object.entries(
       specificVcPolicies,
     )) {
       // 証明書フォーマットをチェックする
-      if (
-        !Object.prototype.hasOwnProperty.call(
-          SUPPORTED_VP_POLICIES,
-          format,
-        )
-      ) {
-        throw new Error(
-          `Unsupported credential format: ${format}`,
-        );
-      }
+      validateCredentialFormat(format);
 
-      // 証明書フォーマットに応じたVC個別Policyをチェックする
+      // 証明書フォーマットに対応するVC個別Policyをチェックする
       validateVcPolicies(
         policies,
         `specific_vc_policies.${format}`,
@@ -192,41 +278,18 @@ const validateStandardVerificationPolicies = (config) => {
       );
     }
 
-    // 標準VP Policyをチェックする
+    // 標準VP Policyのデータ構造をチェックする
     if (!isObject(vpPolicies)) {
       throw new Error(
         "Invalid vp_policies configuration.",
       );
     }
 
-    for (const [format, policies] of Object.entries(vpPolicies)) {
-      // 証明書フォーマットをチェックする
-      if (
-        !Object.prototype.hasOwnProperty.call(
-          SUPPORTED_VP_POLICIES,
-          format,
-        )
-      ) {
-        throw new Error(
-          `Unsupported credential format: ${format}`,
-        );
-      }
-
-      // Policy一覧のデータ構造をチェックする
-      if (!Array.isArray(policies)) {
-        throw new Error(
-          `Invalid vp_policies configuration: ${format}`,
-        );
-      }
-
-      // VP Policy名をチェックする
-      for (const policy of policies) {
-        if (!SUPPORTED_VP_POLICIES[format].includes(policy)) {
-          throw new Error(
-            `Unsupported VP policy: ${format}.${policy}`,
-          );
-        }
-      }
+    // 標準VP Policyをチェックする
+    for (const [format, policies] of Object.entries(
+      vpPolicies,
+    )) {
+      validateVpPolicies(policies, format);
     }
 
     logger.info(
@@ -243,3 +306,6 @@ const validateStandardVerificationPolicies = (config) => {
   }
 };
 
+module.exports = {
+  validateStandardVerificationPolicies,
+};
