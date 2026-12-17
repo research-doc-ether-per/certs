@@ -2,7 +2,9 @@
 # FIXME: 実行前に検索対象のディレクトリ、旧IP、置換先ホストを確認してください。
 ROOT="$HOME/workspace"
 OLD_HOST="10.0.2.15"
-NEW_HOST=""  # FIXME: 置換先のIPまたはホスト名を指定してください（ポート番号不要）。
+# FIXME: 置換先のIPアドレスを指定してください。
+NEW_HOST="$(cat "$HOME/workspace/host_ipv4.txt")"
+# NEW_HOST="172.25.100.10"
 
 # FIXME: find はこの一覧を上書きします。replace の前に対象外の行を削除してください。
 FILE_LIST="$HOME/host-files.txt"
