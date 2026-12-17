@@ -7,10 +7,11 @@ NEW_HOST=""  # FIXME: 置換先のIPまたはホスト名を指定してくだ�
 # FIXME: find はこの一覧を上書きします。replace の前に対象外の行を削除してください。
 FILE_LIST="$HOME/host-files.txt"
 
-# FIXME: 除外対象を確認してください。ROOT からの相対パスで、* は1階層のみです。
+# ROOT からの相対パス。* は1階層内、** は0階層以上に一致します。
 EXCLUDES=(
-  'docs'
-  '*/docs'
+  "**/.git"
+  "**/docs"
+  "**/*.sql"  # 全階層の SQL ファイル
   '*/node_modules'
   '*/README.md'
   '*/scripts/replace_ip.sh'
@@ -29,7 +30,7 @@ usage() {
   --root DIR       検索対象ディレクトリ
   --list FILE      ファイル一覧
   -x, --exclude PATTERN  除外パターンを追加（複数指定可）
-  --include-docs   docs と */docs を検索対象に含める
+  --include-docs   **/docs を検索対象に含める
   --apply          変更を書き込む（既定はプレビュー）
 HELP
 }
@@ -84,24 +85,37 @@ FILE_LIST=$(realpath -m -- "$FILE_LIST")
 [[ $FILE_LIST != "$script" ]] || die '一覧にスクリプト自身は指定できません'
 rules=()
 for pattern in "${EXCLUDES[@]}"; do
-    if ((docs)) && [[ $pattern == docs || $pattern == '*/docs' ]]; then continue; fi
+    if ((docs)) && [[ $pattern == "**/docs" || $pattern == docs || $pattern == '*/docs' ]]; then continue; fi
     [[ -n $pattern && $pattern != /* && /$pattern/ != */../* ]] || die "除外指定が不正です: $pattern"
     rules+=("${pattern%/}")
 done
 
-# パスを階層ごとに比較し、親ディレクトリの除外も適用する。
+# * は1階層内、独立した ** は0階層以上に一致する。
+# 親ディレクトリが一致した場合も、その配下をすべて除外する。
 excluded() {
     local -a parts rule
-    local pattern i
+    local pattern i j star retry
     [[ $1 == "$script" || $1 == "$FILE_LIST" ]] && return 0
     local rel=${1#"${ROOT%/}/"}
-    [[ /$rel/ == */.git/* ]] && return 0
     IFS=/ read -ra parts <<< "$rel"
     for pattern in "${rules[@]}"; do
         IFS=/ read -ra rule <<< "$pattern"
-        ((${#rule[@]} <= ${#parts[@]})) || continue
-        for i in "${!rule[@]}"; do
-            [[ ${parts[i]} == ${rule[i]} ]] || continue 2
+        i=0 j=0 star=-1 retry=0
+        while ((j < ${#rule[@]})); do
+            if [[ ${rule[j]} == '**' ]]; then
+                star=$j retry=$i
+                ((++j))
+            elif ((i >= ${#parts[@]})); then
+                continue 2
+            elif [[ ${parts[i]} == ${rule[j]} ]]; then
+                ((++i, ++j))
+            elif ((star >= 0)); then
+                # 直前の ** にもう1階層割り当てて再試行する。
+                ((++retry))
+                i=$retry j=$((star + 1))
+            else
+                continue 2
+            fi
         done
         return 0
     done
