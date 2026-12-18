@@ -1,147 +1,99 @@
 /**
- * テンプレートの検証ルールと標準の検証ルールを統合する
+ * テンプレート一覧取得サービス
  *
- * @param {Object[]} templatePolicies テンプレートの検証ルール
- * @param {Object[]} standardPolicies 標準の検証ルール
- * @returns {Object[]} 統合した検証ルール
+ * @param {Object} params パラメータ
+ * @returns {Object} テンプレート一覧
  */
-const mergeVerificationPolicies = (
-  templatePolicies,
-  standardPolicies,
-) => {
-  // 標準の検証ルール名を取得する
-  const standardPolicyNames = new Set(
-    standardPolicies.map((policy) => policy.policy),
-  );
+const listTemplates = async (params) => {
+  logger.debug("*** listTemplates start ***");
+  logger.debug("params: ", JSON.stringify(params, null, 2));
 
-  // 同じ名前の検証ルールが存在する場合は標準の検証ルールを優先する
-  return [
-    ...templatePolicies.filter(
-      (policy) => !standardPolicyNames.has(policy.policy),
-    ),
-    ...standardPolicies,
-  ];
-};
-
-/**
- * Verification Session作成用のPolicy情報を準備する
- *
- * @param {Object} template テンプレート情報
- * @param {Object} dcqlQuery DCQLクエリ
- * @returns {Object} Policy情報
- */
-const prepareVerificationPolicies = (template, dcqlQuery) => {
-  logger.debug("*** prepareVerificationPolicies start ***");
+  const { realmName, groupId, kcUser } = params;
 
   try {
-    const {
-      vcPolicies = [],
-      specificVcPolicies = {},
-    } = template;
+    // ユーザ種別を確認する
+    const isAdmin = realmName === keycloak.allowedRealms.admin;
 
-    // 設定ファイルから標準の検証ルールを取得する
-    const {
-      vc_policies: standardVcPolicies,
-      specific_vc_policies: standardSpecificVcPolicies,
-      vp_policies: standardVpPolicies,
-    } = standardVerificationPolicies;
-
-    // テンプレートのPolicy情報の妥当性をチェックする
     if (
-      !Array.isArray(vcPolicies) ||
-      !specificVcPolicies ||
-      typeof specificVcPolicies !== "object" ||
-      Array.isArray(specificVcPolicies)
+      !isAdmin &&
+      realmName !== keycloak.allowedRealms.individual &&
+      realmName !== keycloak.allowedRealms.organization
     ) {
-      throw new Error("Invalid template policy configuration.");
+      const error = new Error("Invalid realm.");
+      error.code = "ForbiddenRequestError";
+      throw error;
     }
 
-    // Policy情報を初期化する
-    const policies = {
-      vc_policies: mergeVerificationPolicies(
+    // Verifier管理者の場合、所属グループを確認する
+    if (isAdmin && groupId !== kcUser?.groupId) {
+      const error = new Error("Invalid groupId.");
+      error.code = "ForbiddenRequestError";
+      throw error;
+    }
+
+    // 指定されたグループ及び共通設定のテンプレート情報を取得する
+    let sql = "SELECT * ";
+    sql += "FROM vp_definitions ";
+    sql += "WHERE group_id IN ($1, $2) ";
+
+    // 個人・組織ユーザの場合、公開テンプレートのみ取得する
+    if (!isAdmin) {
+      sql += "AND is_public = TRUE ";
+    }
+
+    // テンプレート名の昇順で取得する
+    sql += "ORDER BY name ASC ";
+
+    const { rows } = await walletDBService.walletDBPool.query(
+      sql,
+      [groupId, ALL_SETTING],
+    );
+
+    const datas = rows.map(mapRow);
+
+    // レスポンス情報を整理する
+    const list = datas.map((data) => {
+      const {
+        id,
+        name,
+        description,
+        isPublic,
         vcPolicies,
-        standardVcPolicies,
-      ),
-      specific_vc_policies: {},
-      vp_policies: {},
-    };
+        specificVcPolicies,
+        dcql,
+      } = data;
 
-    // DCQLのQuery IDを取得する
-    const queryIds = new Set(
-      dcqlQuery.credentials.map((credential) => credential.id),
-    );
+      // 共通レスポンス情報を設定する
+      const template = {
+        id,
+        name,
+        description: description ?? null,
+      };
 
-    // テンプレートのVC個別Policyに対応するQuery IDが存在するか確認する
-    for (const key of Object.keys(specificVcPolicies)) {
-      if (!queryIds.has(key)) {
-        throw new Error(
-          `Policy configuration does not match Query ID: ${key}`,
-        );
-      }
-    }
-
-    // Credential QueryごとにPolicyを設定する
-    for (const credential of dcqlQuery.credentials) {
-      const { id, format } = credential;
-
-      // 証明書フォーマットに対応する標準VP Policyを設定する
-      if (
-        Object.prototype.hasOwnProperty.call(
-          standardVpPolicies,
-          format,
-        )
-      ) {
-        policies.vp_policies[format] = [
-          ...standardVpPolicies[format],
-        ];
+      // Verifier管理者の場合のみ、公開フラグ、
+      // DCQL及び検証ルールを設定する
+      if (isAdmin) {
+        template.isPublic = isPublic;
+        template.dcqlQuery = dcql;
+        template.policies = {
+          vc_policies: vcPolicies ?? {},
+          specific_vc_policies: specificVcPolicies ?? {},
+        };
       }
 
-      // テンプレートのVC個別Policyを取得する
-      const templateSpecificVcPolicies =
-        Object.prototype.hasOwnProperty.call(
-          specificVcPolicies,
-          id,
-        )
-          ? specificVcPolicies[id]
-          : [];
+      return template;
+    });
 
-      // テンプレートのVC個別Policyの妥当性をチェックする
-      if (!Array.isArray(templateSpecificVcPolicies)) {
-        throw new Error(
-          `Invalid template policy configuration: ${id}`,
-        );
-      }
+    const result = { list };
 
-      // 証明書フォーマットに対応する標準VC個別Policyを取得する
-      const standardPolicies =
-        standardSpecificVcPolicies[format] || [];
+    logger.debug("result: ", JSON.stringify(result, null, 2));
 
-      // テンプレートのVC個別Policyと標準の検証ルールを統合する
-      const specificPolicies = mergeVerificationPolicies(
-        templateSpecificVcPolicies,
-        standardPolicies,
-      );
-
-      // VC個別Policyが存在する場合のみ設定する
-      if (specificPolicies.length > 0) {
-        policies.specific_vc_policies[id] = specificPolicies;
-      }
-    }
-
-    logger.debug(
-      "policies: ",
-      JSON.stringify(policies, null, 2),
-    );
-
-    return policies;
+    return result;
   } catch (error) {
     logger.error("error.message: ", error.message);
     logger.error("error.stack: ", error.stack);
     throw error;
   } finally {
-    logger.debug("*** prepareVerificationPolicies end ***");
+    logger.debug("*** listTemplates end ***");
   }
 };
-
-
-
